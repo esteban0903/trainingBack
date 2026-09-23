@@ -159,15 +159,13 @@ async def vercel_path_middleware(request: Request, call_next):
 @app.get("/api")
 @app.get("/api/index.py")
 @app.get("/index.py")
-def root():
+def root(request: Request):
     return {
         "status": "ok",
         "service": "garmin-training-analytics",
-        "docs": "/docs",
-        "health": "/health",
-        "calendar_week": "/api/calendar/week",
-        "calendar_month": "/api/calendar/month",
-        "exercises": "/api/exercises",
+        "scope_path": request.scope.get("path"),
+        "raw_path": str(request.scope.get("raw_path")),
+        "headers": dict(request.headers),
     }
 
 
