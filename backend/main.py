@@ -139,6 +139,16 @@ if os.path.exists(pictures_dir):
 app.include_router(router)
 
 
+@app.get("/")
+def root():
+    return {
+        "status": "ok",
+        "service": "garmin-training-analytics",
+        "docs": "/docs",
+        "health": "/health",
+    }
+
+
 @app.get("/health")
 def health_check():
     return {"status": "ok", "service": "garmin-training-analytics"}
