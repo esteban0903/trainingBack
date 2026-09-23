@@ -136,10 +136,12 @@ if not os.path.exists(pictures_dir):
 if os.path.exists(pictures_dir):
     app.mount("/pictures", StaticFiles(directory=pictures_dir), name="pictures")
 
-app.include_router(router)
+app.include_router(router, prefix="/api")
+app.include_router(router, prefix="")
 
 
 @app.get("/")
+@app.get("/api")
 def root():
     return {
         "status": "ok",
@@ -150,6 +152,7 @@ def root():
 
 
 @app.get("/health")
+@app.get("/api/health")
 def health_check():
     return {"status": "ok", "service": "garmin-training-analytics"}
 

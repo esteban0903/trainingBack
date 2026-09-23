@@ -54,7 +54,7 @@ def resolve_image(ex_name: str, current_img: Optional[str] = None) -> Optional[s
                     return f"/pictures/{urllib.parse.quote(f)}"
     return None
 
-router = APIRouter(prefix="/api")
+router = APIRouter()
 
 
 # --- Pydantic Schemas ---
