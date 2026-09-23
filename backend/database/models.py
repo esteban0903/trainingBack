@@ -1,0 +1,181 @@
+"""
+SQLAlchemy Database Models
+==========================
+Normalized schema for Garmin training data (Activities, Running, Strength,
+Exercises, Metadata, Progression tracking, and Sync Logs).
+Compatible with SQLite, PostgreSQL, and Supabase.
+"""
+
+from datetime import datetime
+from typing import List, Optional
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    func,
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Activity(Base):
+    """Core activity table for all Garmin synchronized workouts."""
+    __tablename__ = "activities"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    garmin_activity_id: Mapped[int] = mapped_column(BigInteger, unique=True, index=True, nullable=False)
+    activity_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    activity_type: Mapped[str] = mapped_column(String(50), index=True, nullable=False)  # RUNNING, STRENGTH_TRAINING, OTHER
+    raw_type_key: Mapped[str] = mapped_column(String(50), nullable=True)  # e.g. 'running', 'strength_training'
+    start_time_local: Mapped[datetime] = mapped_column(DateTime, index=True, nullable=False)
+    start_time_gmt: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    duration_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    elapsed_duration_seconds: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    moving_duration_seconds: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    calories: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    average_hr: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    max_hr: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    # Relationships
+    running: Mapped[Optional["RunningActivity"]] = relationship("RunningActivity", back_populates="activity", uselist=False, cascade="all, delete-orphan")
+    strength: Mapped[Optional["StrengthWorkout"]] = relationship("StrengthWorkout", back_populates="activity", uselist=False, cascade="all, delete-orphan")
+
+
+class RunningActivity(Base):
+    """Running-specific metrics."""
+    __tablename__ = "running_activities"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    activity_id: Mapped[int] = mapped_column(Integer, ForeignKey("activities.id", ondelete="CASCADE"), unique=True, nullable=False)
+    distance_meters: Mapped[float] = mapped_column(Float, default=0.0)
+    average_speed_mps: Mapped[float] = mapped_column(Float, default=0.0)
+    max_speed_mps: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    average_pace_sec_km: Mapped[float] = mapped_column(Float, default=0.0)
+    elevation_gain: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    elevation_loss: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    avg_cadence: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    avg_stride_length: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+
+    activity: Mapped["Activity"] = relationship("Activity", back_populates="running")
+    splits: Mapped[List["RunningSplit"]] = relationship("RunningSplit", back_populates="running_activity", cascade="all, delete-orphan", order_by="RunningSplit.lap_index")
+
+
+class RunningSplit(Base):
+    """Individual laps or kilometer splits."""
+    __tablename__ = "running_splits"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    running_activity_id: Mapped[int] = mapped_column(Integer, ForeignKey("running_activities.id", ondelete="CASCADE"), nullable=False, index=True)
+    lap_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    distance_meters: Mapped[float] = mapped_column(Float, default=1000.0)
+    duration_seconds: Mapped[float] = mapped_column(Float, default=0.0)
+    pace_sec_km: Mapped[float] = mapped_column(Float, default=0.0)
+    average_hr: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    max_hr: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    calories: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    elevation_gain: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    elevation_loss: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+
+    running_activity: Mapped["RunningActivity"] = relationship("RunningActivity", back_populates="splits")
+
+
+class Exercise(Base):
+    """Master catalog of exercises."""
+    __tablename__ = "exercises"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(100), unique=True, index=True, nullable=False)  # Raw key, e.g. BARBELL_BENCH_PRESS
+    display_name: Mapped[str] = mapped_column(String(150), nullable=False)  # User readable name, e.g. Barbell Bench Press
+    default_category: Mapped[str] = mapped_column(String(100), nullable=False, default="OTHER")
+    image_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+
+    metadata_info: Mapped[Optional["ExerciseMetadata"]] = relationship("ExerciseMetadata", back_populates="exercise", uselist=False, cascade="all, delete-orphan")
+    session_instances: Mapped[List["StrengthExercise"]] = relationship("StrengthExercise", back_populates="exercise")
+
+
+class ExerciseMetadata(Base):
+    """User-configurable category and muscle group configuration."""
+    __tablename__ = "exercise_metadata"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    exercise_id: Mapped[int] = mapped_column(Integer, ForeignKey("exercises.id", ondelete="CASCADE"), unique=True, nullable=False)
+    muscle_group: Mapped[str] = mapped_column(String(50), default="Otros", nullable=False)  # Pecho, Espalda, Pierna, Bíceps, Tríceps, Hombro, Abdomen, Otros
+    image_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    exercise: Mapped["Exercise"] = relationship("Exercise", back_populates="metadata_info")
+
+
+class StrengthWorkout(Base):
+    """Strength training workout session summary."""
+    __tablename__ = "strength_workouts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    activity_id: Mapped[int] = mapped_column(Integer, ForeignKey("activities.id", ondelete="CASCADE"), unique=True, nullable=False)
+    total_volume_kg: Mapped[float] = mapped_column(Float, default=0.0)
+    total_sets_count: Mapped[int] = mapped_column(Integer, default=0)
+    exercise_count: Mapped[int] = mapped_column(Integer, default=0)
+    active_duration_seconds: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    rest_duration_seconds: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+
+    activity: Mapped["Activity"] = relationship("Activity", back_populates="strength")
+    exercises: Mapped[List["StrengthExercise"]] = relationship("StrengthExercise", back_populates="workout", cascade="all, delete-orphan", order_by="StrengthExercise.order_in_workout")
+
+
+class StrengthExercise(Base):
+    """A specific exercise performed within a strength workout session."""
+    __tablename__ = "strength_exercises"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    workout_id: Mapped[int] = mapped_column(Integer, ForeignKey("strength_workouts.id", ondelete="CASCADE"), nullable=False, index=True)
+    exercise_id: Mapped[int] = mapped_column(Integer, ForeignKey("exercises.id"), nullable=False, index=True)
+    order_in_workout: Mapped[int] = mapped_column(Integer, default=1)
+    total_volume_kg: Mapped[float] = mapped_column(Float, default=0.0)
+    best_weight_kg: Mapped[float] = mapped_column(Float, default=0.0)
+    max_reps: Mapped[int] = mapped_column(Integer, default=0)
+    total_active_sets: Mapped[int] = mapped_column(Integer, default=0)
+
+    workout: Mapped["StrengthWorkout"] = relationship("StrengthWorkout", back_populates="exercises")
+    exercise: Mapped["Exercise"] = relationship("Exercise", back_populates="session_instances")
+    sets: Mapped[List["ExerciseSet"]] = relationship("ExerciseSet", back_populates="strength_exercise", cascade="all, delete-orphan", order_by="ExerciseSet.set_order")
+
+
+class ExerciseSet(Base):
+    """An individual active or rest set within a strength exercise."""
+    __tablename__ = "exercise_sets"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    strength_exercise_id: Mapped[int] = mapped_column(Integer, ForeignKey("strength_exercises.id", ondelete="CASCADE"), nullable=False, index=True)
+    set_order: Mapped[int] = mapped_column(Integer, default=1)
+    set_type: Mapped[str] = mapped_column(String(20), default="ACTIVE")  # ACTIVE, REST, WARMUP
+    reps: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    weight_kg: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    duration_seconds: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    rest_seconds: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+
+    strength_exercise: Mapped["StrengthExercise"] = relationship("StrengthExercise", back_populates="sets")
+
+
+class SyncLog(Base):
+    """Logs of sync operations with Garmin."""
+    __tablename__ = "sync_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    sync_start: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    sync_end: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    activities_fetched: Mapped[int] = mapped_column(Integer, default=0)
+    activities_new: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(20), default="RUNNING")  # SUCCESS, FAILED, RUNNING
+    message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+

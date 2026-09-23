@@ -1,0 +1,200 @@
+{
+  "activityId": 1000229,
+  "exerciseSets": [
+    {
+      "setOrder": 1,
+      "setType": "ACTIVE",
+      "exerciseCategory": "BENCH_PRESS",
+      "exerciseName": "BARBELL_BENCH_PRESS",
+      "reps": 6,
+      "weight": 87500.0,
+      "duration": 35.0,
+      "startTime": "2026-09-21T18:30:00.000Z"
+    },
+    {
+      "setOrder": 2,
+      "setType": "REST",
+      "exerciseCategory": null,
+      "exerciseName": null,
+      "reps": null,
+      "weight": null,
+      "duration": 120.0,
+      "startTime": "2026-09-21T18:30:35.000Z"
+    },
+    {
+      "setOrder": 3,
+      "setType": "ACTIVE",
+      "exerciseCategory": "BENCH_PRESS",
+      "exerciseName": "BARBELL_BENCH_PRESS",
+      "reps": 6,
+      "weight": 87500.0,
+      "duration": 35.0,
+      "startTime": "2026-09-21T18:33:00.000Z"
+    },
+    {
+      "setOrder": 4,
+      "setType": "REST",
+      "exerciseCategory": null,
+      "exerciseName": null,
+      "reps": null,
+      "weight": null,
+      "duration": 120.0,
+      "startTime": "2026-09-21T18:33:35.000Z"
+    },
+    {
+      "setOrder": 5,
+      "setType": "ACTIVE",
+      "exerciseCategory": "BENCH_PRESS",
+      "exerciseName": "BARBELL_BENCH_PRESS",
+      "reps": 6,
+      "weight": 87500.0,
+      "duration": 35.0,
+      "startTime": "2026-09-21T18:36:00.000Z"
+    },
+    {
+      "setOrder": 6,
+      "setType": "REST",
+      "exerciseCategory": null,
+      "exerciseName": null,
+      "reps": null,
+      "weight": null,
+      "duration": 120.0,
+      "startTime": "2026-09-21T18:36:35.000Z"
+    },
+    {
+      "setOrder": 7,
+      "setType": "ACTIVE",
+      "exerciseCategory": "BENCH_PRESS",
+      "exerciseName": "INCLINE_DUMBBELL_BENCH_PRESS",
+      "reps": 10,
+      "weight": 30000.0,
+      "duration": 30.0,
+      "startTime": "2026-09-21T18:45:00.000Z"
+    },
+    {
+      "setOrder": 8,
+      "setType": "REST",
+      "duration": 90.0
+    },
+    {
+      "setOrder": 9,
+      "setType": "ACTIVE",
+      "exerciseCategory": "BENCH_PRESS",
+      "exerciseName": "INCLINE_DUMBBELL_BENCH_PRESS",
+      "reps": 10,
+      "weight": 30000.0,
+      "duration": 30.0,
+      "startTime": "2026-09-21T18:47:00.000Z"
+    },
+    {
+      "setOrder": 10,
+      "setType": "REST",
+      "duration": 90.0
+    },
+    {
+      "setOrder": 11,
+      "setType": "ACTIVE",
+      "exerciseCategory": "BENCH_PRESS",
+      "exerciseName": "INCLINE_DUMBBELL_BENCH_PRESS",
+      "reps": 10,
+      "weight": 30000.0,
+      "duration": 30.0,
+      "startTime": "2026-09-21T18:49:00.000Z"
+    },
+    {
+      "setOrder": 12,
+      "setType": "REST",
+      "duration": 90.0
+    },
+    {
+      "setOrder": 13,
+      "setType": "ACTIVE",
+      "exerciseCategory": "SHOULDER_PRESS",
+      "exerciseName": "OVERHEAD_BARBELL_PRESS",
+      "reps": 8,
+      "weight": 55000.0,
+      "duration": 30.0,
+      "startTime": "2026-09-21T18:55:00.000Z"
+    },
+    {
+      "setOrder": 14,
+      "setType": "REST",
+      "duration": 90.0
+    },
+    {
+      "setOrder": 15,
+      "setType": "ACTIVE",
+      "exerciseCategory": "SHOULDER_PRESS",
+      "exerciseName": "OVERHEAD_BARBELL_PRESS",
+      "reps": 8,
+      "weight": 55000.0,
+      "duration": 30.0,
+      "startTime": "2026-09-21T18:57:00.000Z"
+    },
+    {
+      "setOrder": 16,
+      "setType": "REST",
+      "duration": 90.0
+    },
+    {
+      "setOrder": 17,
+      "setType": "ACTIVE",
+      "exerciseCategory": "SHOULDER_PRESS",
+      "exerciseName": "OVERHEAD_BARBELL_PRESS",
+      "reps": 8,
+      "weight": 55000.0,
+      "duration": 30.0,
+      "startTime": "2026-09-21T18:59:00.000Z"
+    },
+    {
+      "setOrder": 18,
+      "setType": "REST",
+      "duration": 90.0
+    },
+    {
+      "setOrder": 19,
+      "setType": "ACTIVE",
+      "exerciseCategory": "TRICEPS_EXTENSION",
+      "exerciseName": "CABLE_TRICEPS_PUSHDOWN",
+      "reps": 12,
+      "weight": 37500.0,
+      "duration": 28.0,
+      "startTime": "2026-09-21T19:05:00.000Z"
+    },
+    {
+      "setOrder": 20,
+      "setType": "REST",
+      "duration": 60.0
+    },
+    {
+      "setOrder": 21,
+      "setType": "ACTIVE",
+      "exerciseCategory": "TRICEPS_EXTENSION",
+      "exerciseName": "CABLE_TRICEPS_PUSHDOWN",
+      "reps": 12,
+      "weight": 37500.0,
+      "duration": 28.0,
+      "startTime": "2026-09-21T19:07:00.000Z"
+    },
+    {
+      "setOrder": 22,
+      "setType": "REST",
+      "duration": 60.0
+    },
+    {
+      "setOrder": 23,
+      "setType": "ACTIVE",
+      "exerciseCategory": "TRICEPS_EXTENSION",
+      "exerciseName": "CABLE_TRICEPS_PUSHDOWN",
+      "reps": 12,
+      "weight": 37500.0,
+      "duration": 28.0,
+      "startTime": "2026-09-21T19:09:00.000Z"
+    },
+    {
+      "setOrder": 24,
+      "setType": "REST",
+      "duration": 60.0
+    }
+  ]
+}

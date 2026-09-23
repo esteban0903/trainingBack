@@ -1,0 +1,378 @@
+[
+  {
+    "activityId": 1000229,
+    "activityName": "Strength: Push (Pecho / Hombro / Tríceps)",
+    "activityType": {
+      "typeId": 13,
+      "typeKey": "strength_training",
+      "parentTypeId": 29
+    },
+    "startTimeLocal": "2026-09-21 18:30:00",
+    "startTimeGMT": "2026-09-21T18:30:00.000Z",
+    "duration": 3600.0,
+    "elapsedDuration": 3720.0,
+    "movingDuration": 1500.0,
+    "distance": 0.0,
+    "averageSpeed": 0.0,
+    "calories": 420,
+    "averageHR": 128,
+    "maxHR": 164
+  },
+  {
+    "activityId": 1000228,
+    "activityName": "Morning Easy Run",
+    "activityType": {
+      "typeId": 1,
+      "typeKey": "running",
+      "parentTypeId": 17
+    },
+    "startTimeLocal": "2026-09-21 07:15:00",
+    "startTimeGMT": "2026-09-21T07:15:00.000Z",
+    "duration": 1952.0,
+    "elapsedDuration": 1997.0,
+    "movingDuration": 1952.0,
+    "distance": 6500.0,
+    "averageSpeed": 3.33,
+    "maxSpeed": 4.162,
+    "calories": 422,
+    "averageHR": 154,
+    "maxHR": 172,
+    "elevationGain": 55.0,
+    "elevationLoss": 55.0,
+    "avgCadence": 171,
+    "avgStrideLength": 105.0
+  },
+  {
+    "activityId": 1000227,
+    "activityName": "Sunday Long Run",
+    "activityType": {
+      "typeId": 1,
+      "typeKey": "running",
+      "parentTypeId": 17
+    },
+    "startTimeLocal": "2026-09-20 08:30:00",
+    "startTimeGMT": "2026-09-20T08:30:00.000Z",
+    "duration": 3384.6,
+    "distance": 11000.0,
+    "averageSpeed": 3.25,
+    "maxSpeed": 3.9,
+    "calories": 748,
+    "averageHR": 158,
+    "maxHR": 175,
+    "elevationGain": 85.0,
+    "elevationLoss": 85.0,
+    "avgCadence": 172
+  },
+  {
+    "activityId": 1000226,
+    "activityName": "Strength: Legs (Sentadilla / Pierna)",
+    "activityType": {
+      "typeId": 13,
+      "typeKey": "strength_training",
+      "parentTypeId": 29
+    },
+    "startTimeLocal": "2026-09-18 18:00:00",
+    "startTimeGMT": "2026-09-18T18:00:00.000Z",
+    "duration": 3900.0,
+    "calories": 480,
+    "averageHR": 135,
+    "maxHR": 172
+  },
+  {
+    "activityId": 1000225,
+    "activityName": "Strength: Pull (Espalda / Bíceps)",
+    "activityType": {
+      "typeId": 13,
+      "typeKey": "strength_training",
+      "parentTypeId": 29
+    },
+    "startTimeLocal": "2026-09-16 18:30:00",
+    "startTimeGMT": "2026-09-16T18:30:00.000Z",
+    "duration": 3400.0,
+    "calories": 405,
+    "averageHR": 125,
+    "maxHR": 160
+  },
+  {
+    "activityId": 1000224,
+    "activityName": "Strength: Push (Pecho / Hombro / Tríceps)",
+    "activityType": {
+      "typeId": 13,
+      "typeKey": "strength_training",
+      "parentTypeId": 29
+    },
+    "startTimeLocal": "2026-09-14 18:30:00",
+    "startTimeGMT": "2026-09-14T18:30:00.000Z",
+    "duration": 3600.0,
+    "elapsedDuration": 3720.0,
+    "movingDuration": 1500.0,
+    "distance": 0.0,
+    "averageSpeed": 0.0,
+    "calories": 420,
+    "averageHR": 128,
+    "maxHR": 164
+  },
+  {
+    "activityId": 1000223,
+    "activityName": "Morning Easy Run",
+    "activityType": {
+      "typeId": 1,
+      "typeKey": "running",
+      "parentTypeId": 17
+    },
+    "startTimeLocal": "2026-09-14 07:15:00",
+    "startTimeGMT": "2026-09-14T07:15:00.000Z",
+    "duration": 1801.8,
+    "elapsedDuration": 1846.8,
+    "movingDuration": 1801.8,
+    "distance": 6000.0,
+    "averageSpeed": 3.33,
+    "maxSpeed": 4.162,
+    "calories": 390,
+    "averageHR": 153,
+    "maxHR": 171,
+    "elevationGain": 45.0,
+    "elevationLoss": 45.0,
+    "avgCadence": 170,
+    "avgStrideLength": 105.0
+  },
+  {
+    "activityId": 1000222,
+    "activityName": "Sunday Long Run",
+    "activityType": {
+      "typeId": 1,
+      "typeKey": "running",
+      "parentTypeId": 17
+    },
+    "startTimeLocal": "2026-09-13 08:30:00",
+    "startTimeGMT": "2026-09-13T08:30:00.000Z",
+    "duration": 3076.9,
+    "distance": 10000.0,
+    "averageSpeed": 3.25,
+    "maxSpeed": 3.9,
+    "calories": 680,
+    "averageHR": 158,
+    "maxHR": 175,
+    "elevationGain": 85.0,
+    "elevationLoss": 85.0,
+    "avgCadence": 172
+  },
+  {
+    "activityId": 1000221,
+    "activityName": "Strength: Legs (Sentadilla / Pierna)",
+    "activityType": {
+      "typeId": 13,
+      "typeKey": "strength_training",
+      "parentTypeId": 29
+    },
+    "startTimeLocal": "2026-09-11 18:00:00",
+    "startTimeGMT": "2026-09-11T18:00:00.000Z",
+    "duration": 3900.0,
+    "calories": 480,
+    "averageHR": 135,
+    "maxHR": 172
+  },
+  {
+    "activityId": 1000220,
+    "activityName": "Strength: Pull (Espalda / Bíceps)",
+    "activityType": {
+      "typeId": 13,
+      "typeKey": "strength_training",
+      "parentTypeId": 29
+    },
+    "startTimeLocal": "2026-09-09 18:30:00",
+    "startTimeGMT": "2026-09-09T18:30:00.000Z",
+    "duration": 3400.0,
+    "calories": 405,
+    "averageHR": 125,
+    "maxHR": 160
+  },
+  {
+    "activityId": 1000219,
+    "activityName": "Strength: Push (Pecho / Hombro / Tríceps)",
+    "activityType": {
+      "typeId": 13,
+      "typeKey": "strength_training",
+      "parentTypeId": 29
+    },
+    "startTimeLocal": "2026-09-07 18:30:00",
+    "startTimeGMT": "2026-09-07T18:30:00.000Z",
+    "duration": 3600.0,
+    "elapsedDuration": 3720.0,
+    "movingDuration": 1500.0,
+    "distance": 0.0,
+    "averageSpeed": 0.0,
+    "calories": 420,
+    "averageHR": 128,
+    "maxHR": 164
+  },
+  {
+    "activityId": 1000218,
+    "activityName": "Morning Easy Run",
+    "activityType": {
+      "typeId": 1,
+      "typeKey": "running",
+      "parentTypeId": 17
+    },
+    "startTimeLocal": "2026-09-07 07:15:00",
+    "startTimeGMT": "2026-09-07T07:15:00.000Z",
+    "duration": 2402.4,
+    "elapsedDuration": 2447.4,
+    "movingDuration": 2402.4,
+    "distance": 8000.0,
+    "averageSpeed": 3.33,
+    "maxSpeed": 4.162,
+    "calories": 520,
+    "averageHR": 152,
+    "maxHR": 170,
+    "elevationGain": 35.0,
+    "elevationLoss": 35.0,
+    "avgCadence": 174,
+    "avgStrideLength": 105.0
+  },
+  {
+    "activityId": 1000217,
+    "activityName": "Sunday Long Run",
+    "activityType": {
+      "typeId": 1,
+      "typeKey": "running",
+      "parentTypeId": 17
+    },
+    "startTimeLocal": "2026-09-06 08:30:00",
+    "startTimeGMT": "2026-09-06T08:30:00.000Z",
+    "duration": 4000.0,
+    "distance": 13000.0,
+    "averageSpeed": 3.25,
+    "maxSpeed": 3.9,
+    "calories": 884,
+    "averageHR": 158,
+    "maxHR": 175,
+    "elevationGain": 85.0,
+    "elevationLoss": 85.0,
+    "avgCadence": 172
+  },
+  {
+    "activityId": 1000216,
+    "activityName": "Strength: Legs (Sentadilla / Pierna)",
+    "activityType": {
+      "typeId": 13,
+      "typeKey": "strength_training",
+      "parentTypeId": 29
+    },
+    "startTimeLocal": "2026-09-04 18:00:00",
+    "startTimeGMT": "2026-09-04T18:00:00.000Z",
+    "duration": 3900.0,
+    "calories": 480,
+    "averageHR": 135,
+    "maxHR": 172
+  },
+  {
+    "activityId": 1000215,
+    "activityName": "Strength: Pull (Espalda / Bíceps)",
+    "activityType": {
+      "typeId": 13,
+      "typeKey": "strength_training",
+      "parentTypeId": 29
+    },
+    "startTimeLocal": "2026-09-02 18:30:00",
+    "startTimeGMT": "2026-09-02T18:30:00.000Z",
+    "duration": 3400.0,
+    "calories": 405,
+    "averageHR": 125,
+    "maxHR": 160
+  },
+  {
+    "activityId": 1000214,
+    "activityName": "Strength: Push (Pecho / Hombro / Tríceps)",
+    "activityType": {
+      "typeId": 13,
+      "typeKey": "strength_training",
+      "parentTypeId": 29
+    },
+    "startTimeLocal": "2026-08-31 18:30:00",
+    "startTimeGMT": "2026-08-31T18:30:00.000Z",
+    "duration": 3600.0,
+    "elapsedDuration": 3720.0,
+    "movingDuration": 1500.0,
+    "distance": 0.0,
+    "averageSpeed": 0.0,
+    "calories": 420,
+    "averageHR": 128,
+    "maxHR": 164
+  },
+  {
+    "activityId": 1000213,
+    "activityName": "Morning Easy Run",
+    "activityType": {
+      "typeId": 1,
+      "typeKey": "running",
+      "parentTypeId": 17
+    },
+    "startTimeLocal": "2026-08-31 07:15:00",
+    "startTimeGMT": "2026-08-31T07:15:00.000Z",
+    "duration": 2252.3,
+    "elapsedDuration": 2297.3,
+    "movingDuration": 2252.3,
+    "distance": 7500.0,
+    "averageSpeed": 3.33,
+    "maxSpeed": 4.162,
+    "calories": 487,
+    "averageHR": 157,
+    "maxHR": 175,
+    "elevationGain": 65.0,
+    "elevationLoss": 65.0,
+    "avgCadence": 173,
+    "avgStrideLength": 105.0
+  },
+  {
+    "activityId": 1000212,
+    "activityName": "Sunday Long Run",
+    "activityType": {
+      "typeId": 1,
+      "typeKey": "running",
+      "parentTypeId": 17
+    },
+    "startTimeLocal": "2026-08-30 08:30:00",
+    "startTimeGMT": "2026-08-30T08:30:00.000Z",
+    "duration": 3692.3,
+    "distance": 12000.0,
+    "averageSpeed": 3.25,
+    "maxSpeed": 3.9,
+    "calories": 816,
+    "averageHR": 158,
+    "maxHR": 175,
+    "elevationGain": 85.0,
+    "elevationLoss": 85.0,
+    "avgCadence": 172
+  },
+  {
+    "activityId": 1000211,
+    "activityName": "Strength: Legs (Sentadilla / Pierna)",
+    "activityType": {
+      "typeId": 13,
+      "typeKey": "strength_training",
+      "parentTypeId": 29
+    },
+    "startTimeLocal": "2026-08-28 18:00:00",
+    "startTimeGMT": "2026-08-28T18:00:00.000Z",
+    "duration": 3900.0,
+    "calories": 480,
+    "averageHR": 135,
+    "maxHR": 172
+  },
+  {
+    "activityId": 1000210,
+    "activityName": "Strength: Pull (Espalda / Bíceps)",
+    "activityType": {
+      "typeId": 13,
+      "typeKey": "strength_training",
+      "parentTypeId": 29
+    },
+    "startTimeLocal": "2026-08-26 18:30:00",
+    "startTimeGMT": "2026-08-26T18:30:00.000Z",
+    "duration": 3400.0,
+    "calories": 405,
+    "averageHR": 125,
+    "maxHR": 160
+  }
+]

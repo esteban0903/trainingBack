@@ -1,0 +1,19 @@
+{
+  "activityId": 1000229,
+  "activityName": "Strength: Push (Pecho / Hombro / Tríceps)",
+  "activityType": {
+    "typeId": 13,
+    "typeKey": "strength_training",
+    "parentTypeId": 29
+  },
+  "startTimeLocal": "2026-09-21 18:30:00",
+  "startTimeGMT": "2026-09-21T18:30:00.000Z",
+  "duration": 3600.0,
+  "elapsedDuration": 3720.0,
+  "movingDuration": 1500.0,
+  "distance": 0.0,
+  "averageSpeed": 0.0,
+  "calories": 420,
+  "averageHR": 128,
+  "maxHR": 164
+}

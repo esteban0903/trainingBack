@@ -1,0 +1,24 @@
+{
+  "activityId": 1000228,
+  "activityName": "Morning Easy Run",
+  "activityType": {
+    "typeId": 1,
+    "typeKey": "running",
+    "parentTypeId": 17
+  },
+  "startTimeLocal": "2026-09-21 07:15:00",
+  "startTimeGMT": "2026-09-21T07:15:00.000Z",
+  "duration": 1952.0,
+  "elapsedDuration": 1997.0,
+  "movingDuration": 1952.0,
+  "distance": 6500.0,
+  "averageSpeed": 3.33,
+  "maxSpeed": 4.162,
+  "calories": 422,
+  "averageHR": 154,
+  "maxHR": 172,
+  "elevationGain": 55.0,
+  "elevationLoss": 55.0,
+  "avgCadence": 171,
+  "avgStrideLength": 105.0
+}

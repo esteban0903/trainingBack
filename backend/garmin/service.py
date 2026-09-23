@@ -1,0 +1,195 @@
+"""
+Garmin Integration Service
+==========================
+Isolated backend service encapsulating Garmin Connect API interaction,
+session tokens management, duplicate prevention, and sync orchestration.
+Can be easily swapped for Garmin's official Health API in the future.
+"""
+
+import logging
+import os
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+from sqlalchemy.orm import Session
+
+from .inspect_account import get_tokenstore_path, init_garmin_client
+from .mock_provider import generate_mock_dataset
+from ..activities.parser import (
+    parse_activity_summary,
+    parse_running_activity,
+    parse_strength_workout,
+)
+from ..database.models import Activity, SyncLog
+
+logger = logging.getLogger("garmin_service")
+
+
+class GarminSyncException(Exception):
+    pass
+
+
+class GarminService:
+    def __init__(self):
+        self.mock_mode = os.getenv("MOCK_GARMIN", "false").lower() in ("true", "1", "yes")
+        self.client = None
+        self._mock_data = None
+
+    def _get_client(self):
+        if self.mock_mode:
+            return None
+
+        if self.client is None:
+            token_path = get_tokenstore_path()
+            email = os.getenv("GARMIN_EMAIL")
+            password = os.getenv("GARMIN_PASSWORD")
+
+            # Check if token exists or credentials are provided
+            if not token_path.exists() and (not email or not password):
+                logger.warning("No se detectaron credenciales ni tokens de Garmin. Activando modo mock de alta fidelidad.")
+                self.mock_mode = True
+                return None
+
+            try:
+                self.client = init_garmin_client(email, password, token_path)
+            except Exception as e:
+                logger.error(f"Fallo al autenticar con Garmin Connect: {e}. Alternando a modo seguro.")
+                self.mock_mode = True
+                return None
+
+        return self.client
+
+    def sync_activities(
+        self,
+        db: Session,
+        start_date_str: Optional[str] = None,
+        limit: int = 100
+    ) -> Dict[str, Any]:
+        """
+        Synchronizes historical or incremental activities from Garmin Connect,
+        preventing duplicate entries.
+        """
+        if not start_date_str:
+            start_date_str = os.getenv("DEFAULT_START_DATE", "2025-07-07")
+
+        start_date = datetime.strptime(start_date_str[:10], "%Y-%m-%d")
+        sync_log = SyncLog(sync_start=datetime.utcnow(), status="RUNNING")
+        db.add(sync_log)
+        db.commit()
+
+        try:
+            client = self._get_client()
+
+            if self.mock_mode:
+                logger.info("Sincronizando desde el Mock Provider de Garmin...")
+                if not self._mock_data:
+                    self._mock_data = generate_mock_dataset()
+                raw_activities = self._mock_data["activities"]
+                exercise_sets_dict = self._mock_data["exercise_sets"]
+                splits_dict = self._mock_data["splits"]
+            else:
+                logger.info(f"Sincronizando desde Garmin Connect oficial/no-oficial (límite={limit})...")
+                raw_activities = client.get_activities(0, limit)
+                exercise_sets_dict = {}
+                splits_dict = {}
+
+            fetched_count = len(raw_activities)
+            new_activities_count = 0
+
+            for raw_act in raw_activities:
+                garmin_id = int(raw_act.get("activityId"))
+
+                # 1. Check if activity already exists in database
+                existing = db.query(Activity).filter(Activity.garmin_activity_id == garmin_id).first()
+                if existing:
+                    # Skip duplicate
+                    continue
+
+                # 2. Parse summary
+                summary_data = parse_activity_summary(raw_act)
+
+                # Skip if activity is before start_date
+                if summary_data["start_time_local"] < start_date:
+                    continue
+
+                act_entity = Activity(**summary_data)
+                db.add(act_entity)
+                db.flush()  # assign act_entity.id
+
+                # 3. Handle Running
+                if act_entity.activity_type == "RUNNING":
+                    raw_splits = None
+                    if self.mock_mode:
+                        raw_splits = splits_dict.get(garmin_id)
+                    else:
+                        try:
+                            raw_splits = client.get_activity_splits(str(garmin_id))
+                        except Exception as e:
+                            logger.warning(f"No se pudieron obtener splits para carrera {garmin_id}: {e}")
+
+                    running_obj = parse_running_activity(act_entity, raw_act, raw_splits)
+                    db.add(running_obj)
+
+                # 4. Handle Strength Training
+                elif act_entity.activity_type == "STRENGTH_TRAINING":
+                    raw_sets = None
+                    if self.mock_mode:
+                        raw_sets = exercise_sets_dict.get(garmin_id, {})
+                    else:
+                        try:
+                            raw_sets = client.get_activity_exercise_sets(garmin_id)
+                        except Exception as e:
+                            logger.warning(f"No se pudieron obtener exerciseSets para fuerza {garmin_id}: {e}")
+                            raw_sets = {}
+
+                    strength_obj = parse_strength_workout(db, act_entity, raw_sets)
+                    db.add(strength_obj)
+
+                new_activities_count += 1
+
+            db.commit()
+
+            sync_log.sync_end = datetime.utcnow()
+            sync_log.activities_fetched = fetched_count
+            sync_log.activities_new = new_activities_count
+            sync_log.status = "SUCCESS"
+            sync_log.message = f"Sincronización completada. {new_activities_count} nuevas actividades importadas."
+            db.commit()
+
+            return {
+                "status": "SUCCESS",
+                "activities_fetched": fetched_count,
+                "activities_new": new_activities_count,
+                "mock_mode": self.mock_mode,
+            }
+
+        except Exception as e:
+            db.rollback()
+            sync_log.sync_end = datetime.utcnow()
+            sync_log.status = "FAILED"
+            sync_log.message = str(e)
+            db.commit()
+            logger.error(f"Error durante sincronización: {e}", exc_info=True)
+            raise GarminSyncException(f"Error de sincronización: {e}")
+
+    def get_status(self, db: Session) -> Dict[str, Any]:
+        """Returns the current connection and sync status."""
+        last_log = db.query(SyncLog).order_by(SyncLog.id.desc()).first()
+        token_path = get_tokenstore_path()
+        total_activities = db.query(Activity).count()
+
+        return {
+            "has_tokens": token_path.exists(),
+            "mock_mode": self.mock_mode,
+            "total_activities_stored": total_activities,
+            "last_sync": {
+                "start": last_log.sync_start.isoformat() if last_log else None,
+                "status": last_log.status if last_log else "NO_SYNC_YET",
+                "new_activities": last_log.activities_new if last_log else 0,
+                "message": last_log.message if last_log else None,
+            } if last_log else None
+        }
+
+
+garmin_service = GarminService()
+

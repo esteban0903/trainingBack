@@ -1,0 +1,89 @@
+{
+  "activityId": 1000228,
+  "lapDTOs": [
+    {
+      "lapIndex": 1,
+      "startTimeGMT": "2026-09-21T07:15:00.000Z",
+      "distance": 1000.0,
+      "duration": 306.0,
+      "movingDuration": 306.0,
+      "averageSpeed": 3.268,
+      "maxSpeed": 3.758,
+      "averageHR": 152,
+      "maxHR": 162,
+      "calories": 70,
+      "elevationGain": 5.0,
+      "elevationLoss": 5.0
+    },
+    {
+      "lapIndex": 2,
+      "startTimeGMT": "2026-09-21T07:20:00.000Z",
+      "distance": 1000.0,
+      "duration": 312.0,
+      "movingDuration": 312.0,
+      "averageSpeed": 3.205,
+      "maxSpeed": 3.686,
+      "averageHR": 155,
+      "maxHR": 165,
+      "calories": 70,
+      "elevationGain": 5.0,
+      "elevationLoss": 5.0
+    },
+    {
+      "lapIndex": 3,
+      "startTimeGMT": "2026-09-21T07:25:00.000Z",
+      "distance": 1000.0,
+      "duration": 300.0,
+      "movingDuration": 300.0,
+      "averageSpeed": 3.333,
+      "maxSpeed": 3.833,
+      "averageHR": 158,
+      "maxHR": 168,
+      "calories": 70,
+      "elevationGain": 5.0,
+      "elevationLoss": 5.0
+    },
+    {
+      "lapIndex": 4,
+      "startTimeGMT": "2026-09-21T07:30:00.000Z",
+      "distance": 1000.0,
+      "duration": 306.0,
+      "movingDuration": 306.0,
+      "averageSpeed": 3.268,
+      "maxSpeed": 3.758,
+      "averageHR": 161,
+      "maxHR": 171,
+      "calories": 70,
+      "elevationGain": 5.0,
+      "elevationLoss": 5.0
+    },
+    {
+      "lapIndex": 5,
+      "startTimeGMT": "2026-09-21T07:35:00.000Z",
+      "distance": 1000.0,
+      "duration": 312.0,
+      "movingDuration": 312.0,
+      "averageSpeed": 3.205,
+      "maxSpeed": 3.686,
+      "averageHR": 164,
+      "maxHR": 174,
+      "calories": 70,
+      "elevationGain": 5.0,
+      "elevationLoss": 5.0
+    },
+    {
+      "lapIndex": 6,
+      "startTimeGMT": "2026-09-21T07:40:00.000Z",
+      "distance": 1000.0,
+      "duration": 300.0,
+      "movingDuration": 300.0,
+      "averageSpeed": 3.333,
+      "maxSpeed": 3.833,
+      "averageHR": 167,
+      "maxHR": 177,
+      "calories": 70,
+      "elevationGain": 5.0,
+      "elevationLoss": 5.0
+    }
+  ]
+}
