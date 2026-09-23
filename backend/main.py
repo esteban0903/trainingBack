@@ -59,29 +59,39 @@ async def daily_sync_scheduler():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup: Initialize Database
-    logger.info("Iniciando base de datos y creando tablas si no existen...")
-    init_db()
+    try:
+        logger.info("Iniciando base de datos y creando tablas si no existen...")
+        init_db()
+    except Exception as e:
+        logger.error(f"Error inicializando base de datos en startup: {e}")
 
     # If database has 0 activities, perform initial sync automatically
-    db = SessionLocal()
     try:
-        activity_count = db.query(Activity).count()
-        if activity_count == 0:
-            logger.info("Base de datos inicial vacía. Ejecutando sincronización inicial histórica...")
-            try:
-                garmin_service.sync_activities(db)
-                logger.info("Sincronización inicial histórica completada exitosamente.")
-            except Exception as e:
-                logger.error(f"Error en sincronización inicial automática: {e}")
-    finally:
-        db.close()
+        db = SessionLocal()
+        try:
+            activity_count = db.query(Activity).count()
+            if activity_count == 0:
+                logger.info("Base de datos inicial vacía. Ejecutando sincronización inicial histórica...")
+                try:
+                    garmin_service.sync_activities(db)
+                    logger.info("Sincronización inicial histórica completada exitosamente.")
+                except Exception as e:
+                    logger.error(f"Error en sincronización inicial automática: {e}")
+        finally:
+            db.close()
+    except Exception as e:
+        logger.error(f"Error comprobando conteo de actividades en startup: {e}")
 
-    # Start daily 7 PM background scheduler
-    scheduler_task = asyncio.create_task(daily_sync_scheduler())
+    # Start daily 7 PM background scheduler (active in persistent containers, skipped in serverless)
+    is_serverless = bool(os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"))
+    scheduler_task = None
+    if not is_serverless:
+        scheduler_task = asyncio.create_task(daily_sync_scheduler())
 
     yield
 
-    scheduler_task.cancel()
+    if scheduler_task:
+        scheduler_task.cancel()
     logger.info("Apagando servidor...")
 
 
@@ -119,8 +129,12 @@ app.add_middleware(
 from fastapi.staticfiles import StaticFiles
 pictures_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pictures")
 if not os.path.exists(pictures_dir):
-    os.makedirs(pictures_dir, exist_ok=True)
-app.mount("/pictures", StaticFiles(directory=pictures_dir), name="pictures")
+    try:
+        os.makedirs(pictures_dir, exist_ok=True)
+    except OSError:
+        pass
+if os.path.exists(pictures_dir):
+    app.mount("/pictures", StaticFiles(directory=pictures_dir), name="pictures")
 
 app.include_router(router)
 
