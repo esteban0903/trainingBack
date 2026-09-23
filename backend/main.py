@@ -142,30 +142,17 @@ app.include_router(router, prefix="")
 
 from fastapi import Request
 
-@app.middleware("http")
-async def vercel_path_middleware(request: Request, call_next):
-    # Recover original requested path if Vercel rewrote it to /api/index.py
-    for h in ("x-forwarded-uri", "x-matched-path", "x-now-route-matches"):
-        val = request.headers.get(h)
-        if val:
-            clean = val.split("?")[0].strip()
-            if clean and clean not in ("/api/index.py", "/api/index"):
-                request.scope["path"] = clean
-                break
-    return await call_next(request)
-
-
 @app.get("/")
 @app.get("/api")
-@app.get("/api/index.py")
-@app.get("/index.py")
-def root(request: Request):
+def root():
     return {
         "status": "ok",
         "service": "garmin-training-analytics",
-        "scope_path": request.scope.get("path"),
-        "raw_path": str(request.scope.get("raw_path")),
-        "headers": dict(request.headers),
+        "docs": "/docs",
+        "health": "/health",
+        "calendar_week": "/api/calendar/week",
+        "calendar_month": "/api/calendar/month",
+        "exercises": "/api/exercises",
     }
 
 
