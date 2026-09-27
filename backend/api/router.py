@@ -21,6 +21,7 @@ from ..analytics.progression import (
 )
 from ..analytics.monthly_summary import get_monthly_calendar
 from ..analytics.weekly_summary import get_weekly_calendar
+from ..analytics.running_analytics import get_running_analytics
 from ..database.models import (
     Activity,
     Exercise,
@@ -385,4 +386,15 @@ def get_exercise_history(exercise_id: int, db: Session = Depends(get_db)):
 @router.get("/recommendations/next-week")
 def get_next_week_recommendations(db: Session = Depends(get_db)):
     return get_all_recommendations(db)
+
+
+# --- Running Analytics & Coach Hub ---
+@router.get("/running/analytics")
+def get_running_analytics_endpoint(db: Session = Depends(get_db)):
+    """Returns distance category brackets, PRs, workload progression, and full running history."""
+    try:
+        return get_running_analytics(db)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 
