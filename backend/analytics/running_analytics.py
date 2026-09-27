@@ -55,10 +55,16 @@ def get_distance_bracket(distance_km: float) -> str:
         return "5K"
     elif distance_km < 6.5:
         return "6K"
+    elif distance_km < 7.5:
+        return "7K"
     elif distance_km < 8.5:
-        return "7K - 8K"
+        return "8K"
+    elif distance_km < 9.5:
+        return "9K"
+    elif distance_km < 10.5:
+        return "10K"
     else:
-        return "10K+"
+        return "> 10K"
 
 
 def get_running_analytics(db: Session) -> Dict[str, Any]:
@@ -176,7 +182,7 @@ def get_running_analytics(db: Session) -> Dict[str, Any]:
         monthly_runs[month_key].append((act, dist_km, dur_sec, pace_sec, avg_hr))
 
     # --- 1. Process Distance Brackets & PRs ---
-    standard_bracket_order = ["< 3K", "3K", "4K", "5K", "6K", "7K - 8K", "10K+"]
+    standard_bracket_order = ["< 3K", "3K", "4K", "5K", "6K", "7K", "8K", "9K", "10K", "> 10K"]
     bracket_results = []
 
     for b_name in standard_bracket_order:
@@ -202,6 +208,35 @@ def get_running_analytics(db: Session) -> Dict[str, Any]:
         valid_cals = [i["calories"] for i in items if i["calories"]]
         avg_cals = int(round(sum(valid_cals) / len(valid_cals))) if valid_cals else None
 
+        # Sorted runs in this bracket (fastest pace first, tie-break by duration)
+        sorted_bracket_items = sorted(
+            items,
+            key=lambda x: (x["pace_sec"] if x["pace_sec"] > 0 else float("inf"), x["dur_sec"])
+        )
+        bracket_runs_list = []
+        for rank_idx, item in enumerate(sorted_bracket_items, 1):
+            act_obj = item["act"]
+            bracket_runs_list.append({
+                "rank": rank_idx,
+                "id": act_obj.id,
+                "garmin_activity_id": act_obj.garmin_activity_id,
+                "name": act_obj.activity_name,
+                "date": act_obj.start_time_local.strftime("%Y-%m-%d"),
+                "date_formatted": act_obj.start_time_local.strftime("%b %d, %Y"),
+                "time": act_obj.start_time_local.strftime("%I:%M %p"),
+                "distance_km": round(item["dist_km"], 2),
+                "duration_seconds": item["dur_sec"],
+                "duration_formatted": format_duration(item["dur_sec"]),
+                "pace_sec_km": round(item["pace_sec"], 1),
+                "pace_formatted": format_pace(item["pace_sec"]),
+                "average_hr": item["avg_hr"],
+                "max_hr": act_obj.max_hr,
+                "cadence": round(item["cadence"], 0) if item["cadence"] else None,
+                "elevation_gain_m": round(act_obj.running.elevation_gain, 1) if (act_obj.running and act_obj.running.elevation_gain) else None,
+                "calories": item["calories"],
+                "is_pr": (act_obj.id == best_pace_item["act"].id or act_obj.id == best_time_item["act"].id),
+            })
+
         bracket_results.append({
             "bracket": b_name,
             "runs_count": b_count,
@@ -217,6 +252,7 @@ def get_running_analytics(db: Session) -> Dict[str, Any]:
             "average_hr": avg_hr,
             "average_cadence": avg_cadence,
             "average_calories": avg_cals,
+            "runs": bracket_runs_list,
         })
 
     # --- 2. Process Weekly Workload & Overload Spike Detection ---
@@ -262,6 +298,10 @@ def get_running_analytics(db: Session) -> Dict[str, Any]:
             "total_minutes": w_dur_min,
             "volume_change_pct": change_pct,
             "overload_flag": overload_flag,
+            "year": w_monday.year,
+            "month_key": w_monday.strftime("%Y-%m"),
+            "month_name": w_monday.strftime("%B"),
+            "month_short": w_monday.strftime("%b"),
         })
 
     # --- 3. Process Monthly Workload ---
@@ -290,6 +330,9 @@ def get_running_analytics(db: Session) -> Dict[str, Any]:
         monthly_workload.append({
             "month_key": m_key,
             "month_label": m_date.strftime("%B %Y"),
+            "month_short": m_date.strftime("%b"),
+            "year": m_date.year,
+            "month_num": m_date.month,
             "distance_km": m_km,
             "runs_count": m_count,
             "total_hours": m_dur_hours,

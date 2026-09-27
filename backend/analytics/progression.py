@@ -222,13 +222,55 @@ def get_exercise_history_by_week(
             best_session = max(week_sessions, key=lambda s: calculate_1rm(s.best_weight_kg, s.max_reps))
             est_1rm = calculate_1rm(best_session.best_weight_kg, best_session.max_reps)
 
+            # Analyze individual sets for reps breakdown and weight drops
+            active_sets = [
+                s for s in best_session.sets
+                if s.set_type == "ACTIVE" or (s.reps is not None and s.reps > 0)
+            ]
+            if not active_sets and best_session.sets:
+                active_sets = best_session.sets
+
+            reps_list = [s.reps for s in active_sets if s.reps is not None]
+            reps_breakdown = " - ".join(str(r) for r in reps_list) if reps_list else (str(best_session.max_reps) if best_session.max_reps else "—")
+            
+            weights_list = [round(s.weight_kg, 1) for s in active_sets if s.weight_kg is not None]
+            working_weight = max(weights_list) if weights_list else best_session.best_weight_kg
+
+            # Detect if weight dropped in subsequent sets (fatigue deload / drop-set)
+            weight_dropped = False
+            weight_drop_note = None
+            drop_indices = []
+            if len(weights_list) > 1:
+                drop_indices = [i for i in range(1, len(weights_list)) if weights_list[i] < max(weights_list[:i])]
+                if drop_indices:
+                    weight_dropped = True
+                    first_idx = drop_indices[0]
+                    dropped_to = weights_list[first_idx]
+                    weight_drop_note = f"Dropped to {dropped_to} lb on set {first_idx + 1}"
+
+            sets_detail = [
+                {
+                    "set_num": i + 1,
+                    "reps": s.reps or 0,
+                    "weight_lb": round(s.weight_kg, 1) if s.weight_kg is not None else round(working_weight, 1),
+                    "is_drop": (i in drop_indices),
+                }
+                for i, s in enumerate(active_sets)
+            ]
+
             result.append({
                 "week_start": curr_mon.isoformat(),
                 "week_end": curr_sun.isoformat(),
                 "week_label": week_label,
                 "status": "TRAINED",
+                "weight_lb": working_weight,
+                "weight_kg": working_weight,
                 "best_weight_lb": best_session.best_weight_kg,
                 "best_weight_kg": best_session.best_weight_kg,
+                "reps_breakdown": reps_breakdown,
+                "weight_dropped": weight_dropped,
+                "weight_drop_note": weight_drop_note,
+                "sets_detail": sets_detail,
                 "reps": best_session.max_reps,
                 "sets": best_session.total_active_sets,
                 "volume_lb": best_session.total_volume_kg,
@@ -242,8 +284,14 @@ def get_exercise_history_by_week(
                 "week_end": curr_sun.isoformat(),
                 "week_label": week_label,
                 "status": "NOT_TRAINED",
+                "weight_lb": None,
+                "weight_kg": None,
                 "best_weight_lb": None,
                 "best_weight_kg": None,
+                "reps_breakdown": None,
+                "weight_dropped": False,
+                "weight_drop_note": None,
+                "sets_detail": [],
                 "reps": None,
                 "sets": None,
                 "volume_lb": None,
