@@ -39,7 +39,7 @@ async def daily_sync_scheduler():
                 try:
                     garmin_service.sync_activities(
                         db,
-                        start_date_str=os.getenv("DEFAULT_START_DATE", "2026-03-23")
+                        start_date_str=os.getenv("DEFAULT_START_DATE", "2025-07-07")
                     )
                     last_synced_day = now.date()
                     logger.info("✅ Sincronización automática de las 7:00 PM completada con éxito.")

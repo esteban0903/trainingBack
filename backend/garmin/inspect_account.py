@@ -31,15 +31,45 @@ logger = logging.getLogger("garmin_inspector")
 
 
 def get_tokenstore_path() -> Path:
-    token_dir = os.getenv("GARMIN_TOKENS_DIR", "./backend/.tokens")
+    is_serverless = bool(os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"))
+    default_dir = "/tmp/.tokens" if is_serverless else "./backend/.tokens"
+    token_dir = os.getenv("GARMIN_TOKENS_DIR", default_dir)
     p = Path(token_dir).expanduser()
-    p.mkdir(parents=True, exist_ok=True)
-    return p / "garmin_tokens.json"
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    token_file = p / "garmin_tokens.json"
+
+    # Restore tokens from environment variable if present and file does not exist
+    if not token_file.exists():
+        tokens_b64 = os.getenv("GARMIN_TOKENS_BASE64")
+        tokens_json = os.getenv("GARMIN_TOKENS_JSON")
+        if tokens_b64:
+            try:
+                import base64
+                decoded = base64.b64decode(tokens_b64.strip()).decode("utf-8")
+                token_file.write_text(decoded, encoding="utf-8")
+                logger.info("Restaurados tokens de Garmin desde GARMIN_TOKENS_BASE64")
+            except Exception as e:
+                logger.warning(f"No se pudo cargar GARMIN_TOKENS_BASE64: {e}")
+        elif tokens_json:
+            try:
+                token_file.write_text(tokens_json.strip(), encoding="utf-8")
+                logger.info("Restaurados tokens de Garmin desde GARMIN_TOKENS_JSON")
+            except Exception as e:
+                logger.warning(f"No se pudo cargar GARMIN_TOKENS_JSON: {e}")
+
+    return token_file
 
 
 def get_samples_dir() -> Path:
-    p = Path(__file__).resolve().parent.parent / "samples"
-    p.mkdir(parents=True, exist_ok=True)
+    is_serverless = bool(os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"))
+    p = Path("/tmp/samples") if is_serverless else (Path(__file__).resolve().parent.parent / "samples")
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
     return p
 
 
@@ -66,6 +96,11 @@ def init_garmin_client(
 
     # 2. Try with credentials
     if not email or not password:
+        is_serverless = bool(os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"))
+        if is_serverless:
+            raise GarminConnectAuthenticationError(
+                "Garmin credentials (GARMIN_EMAIL, GARMIN_PASSWORD or GARMIN_TOKENS_BASE64) missing in serverless environment."
+            )
         logger.info("Por favor introduce tus credenciales de Garmin Connect:")
         email = input("Garmin Email: ").strip()
         password = getpass.getpass("Garmin Password: ").strip()

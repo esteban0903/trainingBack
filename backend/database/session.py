@@ -27,7 +27,9 @@ def get_clean_database_url() -> str:
     if not raw:
         return f"sqlite:///{DEFAULT_DB_PATH.as_posix()}"
     if raw.startswith("postgres://"):
-        raw = raw.replace("postgres://", "postgresql://", 1)
+        raw = raw.replace("postgres://", "postgresql+psycopg2://", 1)
+    elif raw.startswith("postgresql://") and not raw.startswith("postgresql+"):
+        raw = raw.replace("postgresql://", "postgresql+psycopg2://", 1)
     return raw
 
 DATABASE_URL = get_clean_database_url()

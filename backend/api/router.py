@@ -88,6 +88,25 @@ def trigger_sync(payload: SyncRequest = SyncRequest(), db: Session = Depends(get
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.get("/sync")
+@router.get("/sync/cron")
+def trigger_sync_get(
+    start_date: Optional[str] = Query(None, description="ISO date YYYY-MM-DD"),
+    limit: Optional[int] = Query(100, description="Max activities to fetch"),
+    db: Session = Depends(get_db)
+):
+    """Cron-compatible GET endpoint for automated daily synchronization (e.g. Vercel Cron)."""
+    try:
+        res = garmin_service.sync_activities(
+            db,
+            start_date_str=start_date,
+            limit=limit or 100
+        )
+        return res
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 # --- Calendar Views (Week & Month) ---
 @router.get("/calendar/week")
 def get_week_view(

@@ -174,21 +174,31 @@ class GarminService:
 
     def get_status(self, db: Session) -> Dict[str, Any]:
         """Returns the current connection and sync status."""
-        last_log = db.query(SyncLog).order_by(SyncLog.id.desc()).first()
-        token_path = get_tokenstore_path()
-        total_activities = db.query(Activity).count()
+        try:
+            last_log = db.query(SyncLog).order_by(SyncLog.id.desc()).first()
+            token_path = get_tokenstore_path()
+            total_activities = db.query(Activity).count()
 
-        return {
-            "has_tokens": token_path.exists(),
-            "mock_mode": self.mock_mode,
-            "total_activities_stored": total_activities,
-            "last_sync": {
-                "start": last_log.sync_start.isoformat() if last_log else None,
-                "status": last_log.status if last_log else "NO_SYNC_YET",
-                "new_activities": last_log.activities_new if last_log else 0,
-                "message": last_log.message if last_log else None,
-            } if last_log else None
-        }
+            return {
+                "has_tokens": token_path.exists(),
+                "mock_mode": self.mock_mode,
+                "total_activities_stored": total_activities,
+                "last_sync": {
+                    "start": last_log.sync_start.isoformat() if last_log and last_log.sync_start else None,
+                    "status": last_log.status if last_log else "NO_SYNC_YET",
+                    "new_activities": last_log.activities_new if last_log else 0,
+                    "message": last_log.message if last_log else None,
+                } if last_log else None
+            }
+        except Exception as e:
+            logger.error(f"Error getting system status: {e}", exc_info=True)
+            return {
+                "has_tokens": False,
+                "mock_mode": self.mock_mode,
+                "total_activities_stored": 0,
+                "last_sync": None,
+                "error": str(e),
+            }
 
 
 garmin_service = GarminService()
