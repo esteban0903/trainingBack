@@ -17,6 +17,21 @@ High-performance FastAPI backend for synchronizing, analyzing, and serving Garmi
 - **Database**: PostgreSQL support via Neon DB with SQLAlchemy ORM.
 - **Static Asset Serving**: Serves 33+ illustrated exercise pictures via `/pictures`.
 
+## 🆕 Latest additions
+
+- **Warm-up detection**: Garmin only reports sets as ACTIVE/REST (warm-ups arrive as normal sets), so ramp-up sets
+  (e.g. 40 → 60 → 90 → 130 lb) are flagged as warm-ups and excluded from volume, top weight, reps, progression and
+  suggestions. Any set can be toggled manually (`PATCH /api/sets/{id}`); manual choices are never overwritten.
+- **Clean workout names**: raw Garmin names ("Pecho + triceps", "Bogotá, D.C. - 6x400") become "Chest & Triceps",
+  "Intervals 6×400"... The raw name is kept in `activities.original_name`; the split (chest, legs, back, glutes,
+  shoulders) is stored in `activities.workout_split`.
+- **Today's plan** (`GET /api/plan/today?date=YYYY-MM-DD&split=chest`): next split in the weekly rotation (carries
+  over if a day was skipped), last session's sets per exercise and a double-progression target for this week.
+- **Manual sessions** (`/api/manual-sessions`): therapy / strengthening / mobility with notes and an optional photo,
+  shown in the calendar.
+- **Automatic migrations**: new columns/tables are created on startup (`backend/database/migrations.py`), no manual SQL.
+  `POST /api/maintenance/rebuild-history` re-applies naming + warm-up detection to all history.
+
 ## ⚙️ Environment Variables
 
 Configure the following variables in your hosting provider (Render, Railway, Fly.io, etc.):
@@ -29,6 +44,8 @@ Configure the following variables in your hosting provider (Render, Railway, Fly
 | `DEFAULT_START_DATE` | Date from which activities are fetched | `2025-07-07` |
 | `BACKEND_PORT` | Port the backend binds to (or `$PORT` in cloud) | `8000` |
 | `BACKEND_HOST` | Host binding interface | `0.0.0.0` |
+| `CRON_SECRET` | (Optional, recommended) Protects `GET /api/sync/cron` and maintenance endpoints. Vercel Cron sends it automatically | `long-random-string` |
+| `MOCK_GARMIN` | Only for local testing: use fake data. Without credentials the sync now fails instead of writing mock data | `false` |
 
 ## 🛠️ Local Development & Deployment
 

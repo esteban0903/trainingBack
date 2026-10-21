@@ -38,7 +38,10 @@ def resolve_exercise_info(
     (clean_internal_key, user_display_name, target_muscle_group)
     """
     clean_raw = (raw_name or "UNKNOWN_EXERCISE").strip().upper()
-    act_lower = (activity_name or "").lower()
+    from .naming import _norm
+    act_lower = _norm(activity_name)  # lowercase, accents stripped ("Glúteo" -> "gluteo")
+    is_glute_day = "gluteo" in act_lower or "glute" in act_lower
+    is_leg_day = ("pierna" in act_lower or "leg" in act_lower) and not is_glute_day
 
     if best_weight_kg is not None and not best_weight_lb:
         best_weight_lb = float(best_weight_kg) * 2.20462
@@ -51,7 +54,7 @@ def resolve_exercise_info(
     # Rule 2: Hip Abduction vs Adduction
     # User: "normalmente trabaje con mas de 190 lb en todo creo, filtra por eso, porque en abduction max hago 150 o 170"
     if clean_raw in ("WEIGHTED_STANDING_HIP_ABDUCTION", "STANDING_HIP_ABDUCTION", "HIP_ABDUCTION"):
-        is_heavy_adduction = (bw_lb >= 170.0) or ("pierna" in act_lower and "gluteo" not in act_lower)
+        is_heavy_adduction = (bw_lb >= 170.0) or is_leg_day
         if is_heavy_adduction:
             return ("HIP_ADDUCTION", "Hip Adduction", "Legs")
         else:
@@ -90,7 +93,7 @@ def resolve_exercise_info(
 
     # Rule 7: Leg Press on Glute Day -> Single-Leg Press
     if clean_raw == "LEG_PRESS":
-        if "gluteo" in act_lower or "glúteo" in act_lower:
+        if is_glute_day:
             return ("SINGLE_LEG_PRESS", "Single-Leg Press", "Legs")
         return ("LEG_PRESS", "Leg Press", "Legs")
 

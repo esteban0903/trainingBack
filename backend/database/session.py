@@ -55,8 +55,9 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
 def init_db():
-    """Create all database tables if they do not exist."""
-    Base.metadata.create_all(bind=engine)
+    """Create tables, add new columns and run pending data migrations (idempotent)."""
+    from .migrations import ensure_schema
+    ensure_schema(engine, SessionLocal)
 
 
 def get_db() -> Generator[Session, None, None]:

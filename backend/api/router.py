@@ -9,9 +9,11 @@ Exercises, Custom Metadata, History, and Recommendations.
 import os
 import urllib.parse
 from datetime import date, datetime
+from functools import lru_cache
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..analytics.progression import (
@@ -22,15 +24,25 @@ from ..analytics.progression import (
 from ..analytics.monthly_summary import get_monthly_calendar
 from ..analytics.weekly_summary import get_weekly_calendar
 from ..analytics.running_analytics import get_running_analytics
+from ..analytics.manual import CATEGORIES as MANUAL_CATEGORIES, to_full_dict as manual_to_dict
+from ..analytics.plan import get_today_plan
 from ..database.models import (
     Activity,
     Exercise,
     ExerciseMetadata,
+    ExerciseSet,
+    ManualSession,
     RunningActivity,
     RunningSplit,
     StrengthExercise,
     StrengthWorkout,
     SyncLog,
+)
+from ..workouts.naming import split_meta
+from ..workouts.sets import (
+    is_warmup,
+    recompute_exercise_aggregates,
+    recompute_workout_aggregates,
 )
 from ..database.session import get_db
 from ..garmin.service import garmin_service
@@ -39,21 +51,37 @@ from ..recommendations.engine import (
     get_all_recommendations,
 )
 
+PICTURES_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "pictures"))
+
+
+def _clean_key(name: str) -> str:
+    return name.lower().replace("-", " ").replace("_", " ").strip()
+
+
+@lru_cache(maxsize=1)
+def _picture_index() -> Dict[str, str]:
+    """Scans the pictures folder once per process (it only changes on deploy)."""
+    index: Dict[str, str] = {}
+    if os.path.exists(PICTURES_DIR):
+        for f in os.listdir(PICTURES_DIR):
+            base, ext = os.path.splitext(f)
+            if ext.lower() in (".png", ".jpg", ".jpeg", ".webp", ".svg"):
+                index[_clean_key(base)] = f"/pictures/{urllib.parse.quote(f)}"
+    return index
+
+
 def resolve_image(ex_name: str, current_img: Optional[str] = None) -> Optional[str]:
     """Returns the explicit image_url or automatically discovers matching image from pictures folder."""
     if current_img:
         return current_img
-    # Look for pictures in root pictures directory
-    pictures_dir = os.path.abspath(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "pictures"))
-    if os.path.exists(pictures_dir):
-        target = ex_name.lower().replace("-", " ").replace("_", " ").strip()
-        for f in os.listdir(pictures_dir):
-            base, ext = os.path.splitext(f)
-            if ext.lower() in [".png", ".jpg", ".jpeg", ".webp", ".svg"]:
-                clean_base = base.lower().replace("-", " ").replace("_", " ").strip()
-                if clean_base == target:
-                    return f"/pictures/{urllib.parse.quote(f)}"
-    return None
+    return _picture_index().get(_clean_key(ex_name or ""))
+
+
+def _check_cron_secret(authorization: Optional[str]) -> None:
+    """If CRON_SECRET is configured (Vercel sends it as a Bearer token), require it."""
+    secret = os.getenv("CRON_SECRET")
+    if secret and authorization != f"Bearer {secret}":
+        raise HTTPException(status_code=401, detail="Unauthorized")
 
 router = APIRouter()
 
@@ -68,6 +96,24 @@ class UpdateMetadataRequest(BaseModel):
     muscle_group: str
     image_url: Optional[str] = None
     notes: Optional[str] = None
+
+
+class SetTypeRequest(BaseModel):
+    is_warmup: bool
+
+
+MAX_PHOTO_CHARS = 3_500_000  # ~2.6 MB image as base64 data URL
+
+
+class ManualSessionPayload(BaseModel):
+    session_date: date
+    start_time: Optional[str] = Field(None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    category: str = "therapy"
+    title: str = Field(..., min_length=1, max_length=150)
+    description: Optional[str] = Field(None, max_length=5000)
+    duration_minutes: Optional[int] = Field(None, ge=0, le=600)
+    photo_data: Optional[str] = None
+    remove_photo: bool = False
 
 
 # --- Status and Sync Endpoints ---
@@ -94,9 +140,11 @@ def trigger_sync(payload: SyncRequest = SyncRequest(), db: Session = Depends(get
 def trigger_sync_get(
     start_date: Optional[str] = Query(None, description="ISO date YYYY-MM-DD"),
     limit: Optional[int] = Query(100, description="Max activities to fetch"),
+    authorization: Optional[str] = Header(None),
     db: Session = Depends(get_db)
 ):
     """Cron-compatible GET endpoint for automated daily synchronization (e.g. Vercel Cron)."""
+    _check_cron_secret(authorization)
     try:
         res = garmin_service.sync_activities(
             db,
@@ -146,10 +194,14 @@ def get_activity_detail(activity_id: int, db: Session = Depends(get_db)):
     if not act:
         raise HTTPException(status_code=404, detail="Activity not found")
 
+    meta = split_meta(act.workout_split)
     base_data = {
         "id": act.id,
         "garmin_activity_id": act.garmin_activity_id,
         "name": act.activity_name,
+        "original_name": act.original_name,
+        "split": act.workout_split,
+        "split_emoji": meta["emoji"] if meta else None,
         "type": act.activity_type,
         "raw_type_key": act.raw_type_key,
         "start_time_local": act.start_time_local.isoformat(),
@@ -167,6 +219,7 @@ def get_activity_detail(activity_id: int, db: Session = Depends(get_db)):
         for s in r.splits:
             splits_data.append({
                 "lap_index": s.lap_index,
+                "distance_m": round(s.distance_meters or 0.0),
                 "distance_km": round(s.distance_meters / 1000.0, 2),
                 "duration_seconds": s.duration_seconds,
                 "duration_formatted": f"{int(s.duration_seconds // 60)}:{int(s.duration_seconds % 60):02d}",
@@ -195,7 +248,7 @@ def get_activity_detail(activity_id: int, db: Session = Depends(get_db)):
         s = act.strength
         exercises_data = []
 
-        for se in s.exercises:
+        for se in sorted(s.exercises, key=lambda e: e.order_in_workout or 0):
             # Automatic comparison with last valid session!
             prev_session = get_last_valid_exercise_session(
                 db=db,
@@ -206,12 +259,15 @@ def get_activity_detail(activity_id: int, db: Session = Depends(get_db)):
             progression = analyze_progression(current=se, previous=prev_session)
 
             sets_data = []
-            for item in se.sets:
+            for item in sorted(se.sets, key=lambda x: x.set_order or 0):
                 rest_min = round(item.rest_seconds / 60.0, 1) if item.rest_seconds else None
                 dur_min = round(item.duration_seconds / 60.0, 1) if item.duration_seconds else None
                 sets_data.append({
+                    "id": item.id,
                     "set_order": item.set_order,
                     "set_type": item.set_type,
+                    "is_warmup": is_warmup(item),
+                    "set_type_source": item.set_type_source,
                     "reps": item.reps,
                     "weight_lb": item.weight_kg,
                     "weight_kg": item.weight_kg,
@@ -280,10 +336,15 @@ def list_exercises(
 
     exercises = query.order_by(Exercise.display_name.asc()).all()
 
+    counts = dict(
+        db.query(StrengthExercise.exercise_id, func.count(StrengthExercise.id))
+        .group_by(StrengthExercise.exercise_id)
+        .all()
+    )
+
     result = []
     for ex in exercises:
-        # Check sessions count
-        sessions_count = db.query(StrengthExercise).filter(StrengthExercise.exercise_id == ex.id).count()
+        sessions_count = counts.get(ex.id, 0)
         if sessions_count == 0:
             continue
 
@@ -398,3 +459,153 @@ def get_running_analytics_endpoint(db: Session = Depends(get_db)):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+
+
+# --- Warm-up toggle for a single set ---
+@router.patch("/sets/{set_id}")
+def update_set_type(set_id: int, payload: SetTypeRequest, db: Session = Depends(get_db)):
+    """Mark/unmark a set as warm-up. Manual choices are never overwritten by auto-detection."""
+    item = db.query(ExerciseSet).filter(ExerciseSet.id == set_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Set not found")
+    item.set_type = "WARMUP" if payload.is_warmup else "ACTIVE"
+    item.set_type_source = "USER"
+    se = item.strength_exercise
+    recompute_exercise_aggregates(se)
+    recompute_workout_aggregates(se.workout)
+    db.commit()
+    return {
+        "set_id": item.id,
+        "is_warmup": payload.is_warmup,
+        "exercise_instance_id": se.id,
+        "best_weight_lb": se.best_weight_kg,
+        "max_reps": se.max_reps,
+        "total_active_sets": se.total_active_sets,
+        "total_volume_lb": se.total_volume_kg,
+    }
+
+
+# --- Today's plan (which split to train + targets per exercise) ---
+@router.get("/plan/today")
+def get_plan_today(
+    target_date: Optional[str] = Query(None, alias="date", description="User's local date YYYY-MM-DD"),
+    split: Optional[str] = Query(None, description="chest, legs, back, glutes, shoulders"),
+    db: Session = Depends(get_db),
+):
+    dt = None
+    if target_date:
+        try:
+            dt = datetime.strptime(target_date[:10], "%Y-%m-%d").date()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
+    return get_today_plan(db, dt, split)
+
+
+# --- Manual sessions (therapy / strengthening / mobility) ---
+def _validate_manual(payload: ManualSessionPayload) -> None:
+    if payload.category not in MANUAL_CATEGORIES:
+        raise HTTPException(status_code=400, detail=f"category must be one of {list(MANUAL_CATEGORIES)}")
+    if payload.photo_data:
+        if not payload.photo_data.startswith("data:image/"):
+            raise HTTPException(status_code=400, detail="photo_data must be an image data URL")
+        if len(payload.photo_data) > MAX_PHOTO_CHARS:
+            raise HTTPException(status_code=413, detail="Photo too large (max ~2.5 MB)")
+
+
+@router.get("/manual-sessions/categories")
+def list_manual_categories():
+    return [{"key": k, **v} for k, v in MANUAL_CATEGORIES.items()]
+
+
+@router.get("/manual-sessions")
+def list_manual_sessions(
+    start: Optional[str] = Query(None, description="YYYY-MM-DD"),
+    end: Optional[str] = Query(None, description="YYYY-MM-DD"),
+    db: Session = Depends(get_db),
+):
+    q = db.query(ManualSession)
+    try:
+        if start:
+            q = q.filter(ManualSession.session_date >= datetime.strptime(start[:10], "%Y-%m-%d").date())
+        if end:
+            q = q.filter(ManualSession.session_date <= datetime.strptime(end[:10], "%Y-%m-%d").date())
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
+    items = q.order_by(ManualSession.session_date.desc()).all()
+    out = []
+    for m in items:
+        d = manual_to_dict(m)
+        d["has_photo"] = bool(d.pop("photo_data"))
+        out.append(d)
+    return out
+
+
+@router.get("/manual-sessions/{session_id}")
+def get_manual_session(session_id: int, db: Session = Depends(get_db)):
+    m = db.query(ManualSession).filter(ManualSession.id == session_id).first()
+    if not m:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return manual_to_dict(m)
+
+
+@router.post("/manual-sessions", status_code=201)
+def create_manual_session(payload: ManualSessionPayload, db: Session = Depends(get_db)):
+    _validate_manual(payload)
+    m = ManualSession(
+        session_date=payload.session_date,
+        start_time=payload.start_time,
+        category=payload.category,
+        title=payload.title.strip(),
+        description=(payload.description or "").strip() or None,
+        duration_minutes=payload.duration_minutes,
+        photo_data=payload.photo_data,
+    )
+    db.add(m)
+    db.commit()
+    db.refresh(m)
+    return manual_to_dict(m)
+
+
+@router.put("/manual-sessions/{session_id}")
+def update_manual_session(session_id: int, payload: ManualSessionPayload, db: Session = Depends(get_db)):
+    _validate_manual(payload)
+    m = db.query(ManualSession).filter(ManualSession.id == session_id).first()
+    if not m:
+        raise HTTPException(status_code=404, detail="Session not found")
+    m.session_date = payload.session_date
+    m.start_time = payload.start_time
+    m.category = payload.category
+    m.title = payload.title.strip()
+    m.description = (payload.description or "").strip() or None
+    m.duration_minutes = payload.duration_minutes
+    if payload.remove_photo:
+        m.photo_data = None
+    elif payload.photo_data:
+        m.photo_data = payload.photo_data
+    db.commit()
+    db.refresh(m)
+    return manual_to_dict(m)
+
+
+@router.delete("/manual-sessions/{session_id}")
+def delete_manual_session(session_id: int, db: Session = Depends(get_db)):
+    m = db.query(ManualSession).filter(ManualSession.id == session_id).first()
+    if not m:
+        raise HTTPException(status_code=404, detail="Session not found")
+    db.delete(m)
+    db.commit()
+    return {"status": "DELETED", "id": session_id}
+
+
+# --- Maintenance: re-apply naming + warm-up detection to all history ---
+@router.post("/maintenance/rebuild-history")
+def rebuild_history_endpoint(
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+):
+    _check_cron_secret(authorization)
+    from ..database.migrations import rebuild_history
+
+    stats = rebuild_history(db)
+    db.commit()
+    return {"status": "OK", **stats}

@@ -6,12 +6,13 @@ Exercises, Metadata, Progression tracking, and Sync Logs).
 Compatible with SQLite, PostgreSQL, and Supabase.
 """
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import List, Optional
 from sqlalchemy import (
     BigInteger,
     Boolean,
     Column,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -33,7 +34,9 @@ class Activity(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     garmin_activity_id: Mapped[int] = mapped_column(BigInteger, unique=True, index=True, nullable=False)
-    activity_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    activity_name: Mapped[str] = mapped_column(String(255), nullable=False)  # Clean display name (e.g. "Chest & Triceps")
+    original_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)  # Raw name as typed in Garmin (e.g. "Pecho + triceps")
+    workout_split: Mapped[Optional[str]] = mapped_column(String(30), index=True, nullable=True)  # chest, legs, back, glutes, shoulders, upper, recovery, run, walk
     activity_type: Mapped[str] = mapped_column(String(50), index=True, nullable=False)  # RUNNING, STRENGTH_TRAINING, OTHER
     raw_type_key: Mapped[str] = mapped_column(String(50), nullable=True)  # e.g. 'running', 'strength_training'
     start_time_local: Mapped[datetime] = mapped_column(DateTime, index=True, nullable=False)
@@ -158,7 +161,8 @@ class ExerciseSet(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     strength_exercise_id: Mapped[int] = mapped_column(Integer, ForeignKey("strength_exercises.id", ondelete="CASCADE"), nullable=False, index=True)
     set_order: Mapped[int] = mapped_column(Integer, default=1)
-    set_type: Mapped[str] = mapped_column(String(20), default="ACTIVE")  # ACTIVE, REST, WARMUP
+    set_type: Mapped[str] = mapped_column(String(20), default="ACTIVE")  # ACTIVE, WARMUP
+    set_type_source: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)  # AUTO (detected), USER (manual toggle), GARMIN
     reps: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     weight_kg: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     duration_seconds: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
@@ -179,3 +183,27 @@ class SyncLog(Base):
     status: Mapped[str] = mapped_column(String(20), default="RUNNING")  # SUCCESS, FAILED, RUNNING
     message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
+
+
+class ManualSession(Base):
+    """Sessions logged by hand (physio / strengthening therapy / mobility) that don't come from Garmin."""
+    __tablename__ = "manual_sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    session_date: Mapped[date] = mapped_column(Date, index=True, nullable=False)
+    start_time: Mapped[Optional[str]] = mapped_column(String(5), nullable=True)  # "HH:MM"
+    category: Mapped[str] = mapped_column(String(30), default="therapy", nullable=False)
+    title: Mapped[str] = mapped_column(String(150), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    duration_minutes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    photo_data: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # compressed image as data URL
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class AppMeta(Base):
+    """Tiny key/value store (schema + data migration versions)."""
+    __tablename__ = "app_meta"
+
+    key: Mapped[str] = mapped_column(String(50), primary_key=True)
+    value: Mapped[Optional[str]] = mapped_column(Text, nullable=True)

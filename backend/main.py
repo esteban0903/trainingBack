@@ -56,14 +56,18 @@ async def daily_sync_scheduler():
             await asyncio.sleep(60)
 
 
+# Schema/data migrations run once per process at import time: on Vercel the
+# ASGI lifespan is not guaranteed to run, and new columns must exist before
+# the first query touches them.
+try:
+    logger.info("Preparing database schema (tables, new columns, data migrations)...")
+    init_db()
+except Exception as e:
+    logger.error(f"Error preparing database schema: {e}", exc_info=True)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup: Initialize Database
-    try:
-        logger.info("Iniciando base de datos y creando tablas si no existen...")
-        init_db()
-    except Exception as e:
-        logger.error(f"Error inicializando base de datos en startup: {e}")
 
     # If database has 0 activities, perform initial sync automatically
     try:
@@ -140,8 +144,6 @@ app.include_router(router, prefix="/api")
 app.include_router(router, prefix="")
 
 
-from fastapi import Request
-
 @app.get("/")
 @app.get("/api")
 def root():
@@ -153,6 +155,8 @@ def root():
         "calendar_week": "/api/calendar/week",
         "calendar_month": "/api/calendar/month",
         "exercises": "/api/exercises",
+        "today_plan": "/api/plan/today",
+        "manual_sessions": "/api/manual-sessions",
     }
 
 
@@ -162,14 +166,6 @@ def health_check():
     return {"status": "ok", "service": "garmin-training-analytics"}
 
 
-@app.api_route("/{catchall:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH"])
-async def catch_all(request: Request, catchall: str):
-    return {
-        "status": "catchall_reached",
-        "requested_path": request.url.path,
-        "catchall": catchall,
-        "headers": dict(request.headers),
-    }
 
 
 if __name__ == "__main__":

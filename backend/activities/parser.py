@@ -20,6 +20,13 @@ from ..database.models import (
     StrengthWorkout,
 )
 from ..workouts.catalog import get_or_create_exercise
+from ..workouts.naming import resolve_activity_naming
+from ..workouts.sets import (
+    WARMUP_TYPES,
+    apply_auto_warmups,
+    recompute_exercise_aggregates,
+    recompute_workout_aggregates,
+)
 
 logger = logging.getLogger("activity_parser")
 
@@ -62,9 +69,14 @@ def parse_activity_summary(raw: Dict[str, Any]) -> Dict[str, Any]:
 
     duration = float(raw.get("duration") or raw.get("elapsedDuration") or 0.0)
 
+    original_name = (raw.get("activityName") or "Garmin Activity").strip()
+    display_name, split = resolve_activity_naming(original_name, normalized_type, type_key)
+
     return {
         "garmin_activity_id": int(act_id),
-        "activity_name": raw.get("activityName") or "Garmin Activity",
+        "activity_name": display_name,
+        "original_name": original_name,
+        "workout_split": split,
         "activity_type": normalized_type,
         "raw_type_key": type_key,
         "start_time_local": start_local,
@@ -242,7 +254,7 @@ def parse_strength_workout(
         clean_key, display_name, muscle_group = resolve_exercise_info(
             raw_name=ex_name,
             raw_category=ex_cat,
-            activity_name=activity_db.activity_name,
+            activity_name=activity_db.original_name or activity_db.activity_name,
             best_weight_lb=best_w_lb
         )
 
@@ -279,9 +291,11 @@ def parse_strength_workout(
             current_exercise_entity.max_reps = reps
         current_exercise_entity.total_active_sets += 1
 
+        garmin_warmup = set_type in WARMUP_TYPES
         ex_set = ExerciseSet(
             set_order=len(current_exercise_entity.sets) + 1,
-            set_type="ACTIVE",
+            set_type="WARMUP" if garmin_warmup else "ACTIVE",
+            set_type_source="GARMIN" if garmin_warmup else None,
             reps=reps,
             weight_kg=weight_lb,  # Values stored in lbs
             duration_seconds=duration,
@@ -290,14 +304,14 @@ def parse_strength_workout(
         current_exercise_entity.sets.append(ex_set)
         last_active_set = ex_set
 
-    # Aggregate overall workout
-    total_vol_lb = sum(e.total_volume_kg for e in exercise_instances)
-    total_active_sets = sum(e.total_active_sets for e in exercise_instances)
+    # Warm-up detection: Garmin sends warm-ups as ACTIVE sets, so ramp-up sets
+    # are flagged here and excluded from volume / best weight / reps.
+    for ex_inst in exercise_instances:
+        apply_auto_warmups(ex_inst)
+        recompute_exercise_aggregates(ex_inst)
 
     workout.exercises = exercise_instances
-    workout.total_volume_kg = round(total_vol_lb, 1)
-    workout.total_sets_count = total_active_sets
-    workout.exercise_count = len(exercise_instances)
+    recompute_workout_aggregates(workout)
     workout.active_duration_seconds = total_active_sec
     workout.rest_duration_seconds = total_rest_sec
 

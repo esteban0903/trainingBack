@@ -20,7 +20,8 @@ from ..activities.parser import (
     parse_running_activity,
     parse_strength_workout,
 )
-from ..database.models import Activity, SyncLog
+from ..database.models import Activity, Exercise, SyncLog
+from ..workouts.naming import resolve_activity_naming
 
 logger = logging.getLogger("garmin_service")
 
@@ -44,18 +45,20 @@ class GarminService:
             email = os.getenv("GARMIN_EMAIL")
             password = os.getenv("GARMIN_PASSWORD")
 
-            # Check if token exists or credentials are provided
+            # Never fall back to fake data silently: that would write mock
+            # activities into the real database. Mock mode is opt-in only
+            # (MOCK_GARMIN=true).
             if not token_path.exists() and (not email or not password):
-                logger.warning("No se detectaron credenciales ni tokens de Garmin. Activando modo mock de alta fidelidad.")
-                self.mock_mode = True
-                return None
+                raise GarminSyncException(
+                    "No Garmin credentials or session tokens found. Set GARMIN_EMAIL/GARMIN_PASSWORD "
+                    "(or MOCK_GARMIN=true for local testing)."
+                )
 
             try:
                 self.client = init_garmin_client(email, password, token_path)
             except Exception as e:
-                logger.error(f"Fallo al autenticar con Garmin Connect: {e}. Alternando a modo seguro.")
-                self.mock_mode = True
-                return None
+                logger.error(f"Fallo al autenticar con Garmin Connect: {e}")
+                raise GarminSyncException(f"Garmin Connect authentication failed: {e}")
 
         return self.client
 
@@ -144,6 +147,21 @@ class GarminService:
 
                     strength_obj = parse_strength_workout(db, act_entity, raw_sets)
                     db.add(strength_obj)
+
+                    # Name didn't say which split it was (e.g. Garmin's default "Strength"):
+                    # infer it from the exercises that were logged.
+                    if act_entity.workout_split is None and strength_obj.exercises:
+                        pairs = []
+                        for se in strength_obj.exercises:
+                            ex = db.get(Exercise, se.exercise_id)
+                            if ex:
+                                grp = ex.metadata_info.muscle_group if ex.metadata_info else "Other"
+                                pairs.append((ex.display_name, grp))
+                        name, split = resolve_activity_naming(
+                            act_entity.original_name, "STRENGTH_TRAINING", act_entity.raw_type_key or "", pairs
+                        )
+                        act_entity.activity_name = name
+                        act_entity.workout_split = split
 
                 new_activities_count += 1
 

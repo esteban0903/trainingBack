@@ -161,11 +161,12 @@ def test_parse_strength_workout_grams_conversion(test_db):
     assert saved_w is not None
     assert len(saved_w.exercises) == 1
     ex_inst = saved_w.exercises[0]
-    assert ex_inst.best_weight_kg == 60.0
+    # Weights are stored in pounds: 60,000 g -> 132.3 lb
+    assert ex_inst.best_weight_kg == 132.3
     assert ex_inst.max_reps == 10
     assert ex_inst.total_active_sets == 2
-    # Volume: 60 * 10 + 60 * 8 = 1080 kg
-    assert ex_inst.total_volume_kg == 1080.0
+    # Volume: 132.3 * 10 + 132.3 * 8 = 2381.4 lb
+    assert ex_inst.total_volume_kg == 2381.4
 
 
 def test_last_valid_session_skipping_weeks(test_db):
@@ -210,29 +211,31 @@ def test_last_valid_session_skipping_weeks(test_db):
     assert prog["has_previous"] is True
     assert prog["deltas"]["weight_diff_kg"] == 2.5
     assert prog["deltas"]["reps_diff"] == 0
-    assert "+2.5 kg" in prog["badge_text"]
-    assert "mismas reps" in prog["badge_text"]
+    assert "+2.5 lb" in prog["badge_text"]
+    assert "same reps" in prog["badge_text"]
 
 
 def test_recommendation_engine_suggests_progression(test_db):
     ex = get_or_create_exercise(test_db, "BARBELL_BENCH_PRESS", "BENCH_PRESS")
 
-    # 2 consecutive sessions at 62.5kg x 8 reps
+    # 2 consecutive sessions at 135 lb, every working set at the top of the 6-8 range
     for i, day in enumerate([1, 8]):
         act = Activity(garmin_activity_id=100 + i, activity_name=f"Push {i}", activity_type="STRENGTH_TRAINING", start_time_local=datetime(2026, 5, day, 18, 0))
         test_db.add(act)
         test_db.flush()
-        w = StrengthWorkout(activity_id=act.id, total_volume_kg=1500.0, total_sets_count=3)
+        w = StrengthWorkout(activity_id=act.id, total_volume_kg=3240.0, total_sets_count=3)
         test_db.add(w)
         test_db.flush()
-        se = StrengthExercise(workout_id=w.id, exercise_id=ex.id, order_in_workout=1, best_weight_kg=62.5, max_reps=8, total_active_sets=3, total_volume_kg=1500.0)
+        se = StrengthExercise(workout_id=w.id, exercise_id=ex.id, order_in_workout=1, best_weight_kg=135.0, max_reps=8, total_active_sets=3, total_volume_kg=3240.0)
+        for n in range(3):
+            se.sets.append(ExerciseSet(set_order=n + 1, set_type="ACTIVE", reps=8, weight_kg=135.0))
         test_db.add(se)
     test_db.commit()
 
     rec = generate_exercise_recommendation(test_db, ex)
     assert rec is not None
-    assert rec["suggested_weight"] == 65.0  # +2.5kg progressive overload
+    assert rec["action"] == "INCREASE_WEIGHT"
+    assert rec["suggested_weight"] == 140.0  # +5 lb
     assert rec["suggested_sets"] == 3
     assert len(rec["reasons"]) >= 2
-    assert "62.5 kg" in rec["reasons"][0]
-
+    assert "135 lb" in rec["reasons"][0]

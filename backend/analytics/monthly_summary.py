@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy.orm import Session
 
 from ..database.models import Activity, RunningActivity, StrengthWorkout
+from .manual import manual_sessions_between, to_calendar_item
 
 
 def get_monthly_calendar(
@@ -84,6 +85,7 @@ def get_monthly_calendar(
             "garmin_activity_id": act.garmin_activity_id,
             "name": act.activity_name,
             "type": act.activity_type,
+            "split": act.workout_split,
             "start_time": act.start_time_local.strftime("%H:%M"),
             "duration_minutes": round(act.duration_seconds / 60.0, 1),
             "calories": act.calories,
@@ -121,11 +123,26 @@ def get_monthly_calendar(
             include_activity = False
         elif normalized_filter in ("gym", "strength", "strength_training") and act.activity_type != "STRENGTH_TRAINING":
             include_activity = False
+        elif normalized_filter in ("manual", "therapy"):
+            include_activity = False
 
         if include_activity:
             if act_date_str not in activities_by_date:
                 activities_by_date[act_date_str] = []
             activities_by_date[act_date_str].append(act_dict)
+
+    # Manual sessions (therapy / strengthening / mobility)
+    manual_count = 0
+    manual_minutes = 0.0
+    if normalized_filter in ("all", "manual", "therapy"):
+        for m, has_photo in manual_sessions_between(db, grid_start, grid_end):
+            key = m.session_date.isoformat()
+            activities_by_date.setdefault(key, []).append(to_calendar_item(m, has_photo))
+            if first_day_of_month <= m.session_date <= last_day_of_month:
+                manual_count += 1
+                manual_minutes += float(m.duration_minutes or 0)
+        for items in activities_by_date.values():
+            items.sort(key=lambda a: a.get("start_time") or "99:99")
 
     # Build weeks grid
     weeks = []
@@ -160,15 +177,16 @@ def get_monthly_calendar(
         "next_month_date": next_month_date,
         "is_current_month": (first_day_of_month.year == today.year and first_day_of_month.month == today.month),
         "summary": {
-            "total_workouts": month_activities_count,
+            "total_workouts": month_activities_count + manual_count,
+            "manual_sessions": manual_count,
             "running_workouts": running_count,
             "running_km": round(running_km, 2),
             "gym_workouts": gym_count,
             "gym_days": len(gym_dates),
             "gym_volume_kg": round(gym_volume_kg, 1),
             "gym_volume_lb": round(gym_volume_kg, 1),
-            "total_minutes": round(total_duration_sec / 60.0, 1),
-            "total_hours": round(total_duration_sec / 3600.0, 1),
+            "total_minutes": round(total_duration_sec / 60.0 + manual_minutes, 1),
+            "total_hours": round((total_duration_sec / 60.0 + manual_minutes) / 60.0, 1),
             "total_calories": total_calories,
         },
         "weeks": weeks,

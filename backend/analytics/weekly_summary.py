@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy.orm import Session
 
 from ..database.models import Activity, RunningActivity, StrengthWorkout
+from .manual import manual_sessions_between, to_calendar_item
 
 
 def get_week_range(target_date: date) -> tuple[datetime, datetime]:
@@ -83,6 +84,7 @@ def get_weekly_calendar(
             "garmin_activity_id": act.garmin_activity_id,
             "name": act.activity_name,
             "type": act.activity_type,
+            "split": act.workout_split,
             "start_time": act.start_time_local.strftime("%H:%M"),
             "duration_minutes": round(act.duration_seconds / 60.0, 1),
             "calories": act.calories,
@@ -118,9 +120,24 @@ def get_weekly_calendar(
             include_activity = False
         elif normalized_filter in ("gym", "strength", "strength_training") and act.activity_type != "STRENGTH_TRAINING":
             include_activity = False
+        elif normalized_filter in ("manual", "therapy"):
+            include_activity = False
 
         if include_activity and act_date_str in days_map:
             days_map[act_date_str]["activities"].append(act_dict)
+
+    # Manual sessions (therapy / strengthening / mobility)
+    manual_count = 0
+    manual_minutes = 0.0
+    if normalized_filter in ("all", "manual", "therapy"):
+        for m, has_photo in manual_sessions_between(db, week_monday, week_sunday):
+            key = m.session_date.isoformat()
+            if key in days_map:
+                days_map[key]["activities"].append(to_calendar_item(m, has_photo))
+                manual_count += 1
+                manual_minutes += float(m.duration_minutes or 0)
+        for d in days_map.values():
+            d["activities"].sort(key=lambda a: a.get("start_time") or "99:99")
 
     prev_week = (week_monday - timedelta(days=7)).isoformat()
     next_week = (week_monday + timedelta(days=7)).isoformat()
@@ -133,15 +150,16 @@ def get_weekly_calendar(
         "next_week_date": next_week,
         "is_current_week": week_monday <= date.today() <= week_sunday,
         "summary": {
-            "total_workouts": len(activities),
+            "total_workouts": len(activities) + manual_count,
+            "manual_sessions": manual_count,
             "running_workouts": running_count,
             "running_km": round(running_km, 2),
             "gym_workouts": gym_count,
             "gym_days": len(gym_dates),
             "gym_volume_kg": round(gym_volume_kg, 1),
             "gym_volume_lb": round(gym_volume_kg, 1),
-            "total_minutes": round(total_duration_sec / 60.0, 1),
-            "total_hours": round(total_duration_sec / 3600.0, 1),
+            "total_minutes": round(total_duration_sec / 60.0 + manual_minutes, 1),
+            "total_hours": round((total_duration_sec / 60.0 + manual_minutes) / 60.0, 1),
             "total_calories": total_calories,
         },
         "days": list(days_map.values()),

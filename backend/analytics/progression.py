@@ -13,6 +13,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..database.models import Activity, Exercise, ExerciseSet, StrengthExercise, StrengthWorkout
+from ..workouts.sets import working_sets
 
 
 def calculate_1rm(weight_kg: float, reps: int) -> float:
@@ -66,7 +67,7 @@ def analyze_progression(
         return {
             "has_previous": False,
             "status": "FIRST_SESSION",
-            "badge_text": "Primera sesión",
+            "badge_text": "First session",
             "current": {
                 "weight_kg": current.best_weight_kg,
                 "max_reps": current.max_reps,
@@ -92,28 +93,28 @@ def analyze_progression(
     else:
         is_pr = current.best_weight_kg > previous.best_weight_kg
 
-    reps_note = f"{reps_diff:+d} reps" if reps_diff != 0 else "mismas reps"
+    reps_note = f"{reps_diff:+d} reps" if reps_diff != 0 else "same reps"
 
     # Classification & human-friendly badge text
     if is_pr and weight_diff > 0:
         status = "NEW_PR"
-        badge_text = f"🏆 Nuevo PR (+{weight_diff} lb, {reps_note})"
+        badge_text = f"🏆 New PR (+{weight_diff:g} lb, {reps_note})"
     elif weight_diff > 0:
         status = "PROGRESSION_WEIGHT"
-        badge_text = f"📈 +{weight_diff} lb ({reps_note})"
+        badge_text = f"📈 +{weight_diff:g} lb ({reps_note})"
     elif weight_diff == 0 and reps_diff > 0:
         status = "PROGRESSION_REPS"
-        badge_text = f"📈 +{reps_diff} reps (mismo peso)"
+        badge_text = f"📈 +{reps_diff} reps (same weight)"
     elif weight_diff == 0 and reps_diff == 0:
         if vol_diff > 0:
             status = "PROGRESSION_VOLUME"
-            badge_text = f"📈 +{vol_diff} lb vol (mismo peso/reps)"
+            badge_text = f"📈 +{vol_diff:g} lb volume"
         elif vol_diff < 0:
             status = "DELOAD_VOLUME"
-            badge_text = f"📉 Mismo peso/reps ({vol_diff} lb vol)"
+            badge_text = f"Same weight & reps ({vol_diff:g} lb volume)"
         else:
             status = "MAINTENANCE"
-            badge_text = "Mantenimiento (= peso y reps)"
+            badge_text = "Maintained (same weight & reps)"
     elif weight_diff < 0 or (weight_diff == 0 and reps_diff < 0):
         status = "REGRESSION"
         badge_text = f"📉 {weight_diff:+.1f} lb, {reps_diff:+d} reps"
@@ -203,7 +204,9 @@ def get_exercise_history_by_week(
 
     # Group instances by week Monday
     instances_by_week: Dict[date, List[StrengthExercise]] = {}
+    best_session_dates: Dict[int, str] = {}
     for se, dt in instances:
+        best_session_dates[se.id] = dt.date().isoformat()
         act_date = dt.date()
         week_mon = act_date - timedelta(days=act_date.weekday())
         if week_mon not in instances_by_week:
@@ -217,26 +220,22 @@ def get_exercise_history_by_week(
         week_label = f"{curr_mon.strftime('%d %b')} - {curr_sun.strftime('%d %b %Y')}"
 
         if curr_mon in instances_by_week:
-            # Pick best session of the week (highest 1RM or volume)
+            # Best session of the week = heaviest working weight, then most reps at it
             week_sessions = instances_by_week[curr_mon]
-            best_session = max(week_sessions, key=lambda s: calculate_1rm(s.best_weight_kg, s.max_reps))
+            best_session = max(week_sessions, key=lambda s: (s.best_weight_kg or 0.0, s.max_reps or 0))
             est_1rm = calculate_1rm(best_session.best_weight_kg, best_session.max_reps)
 
-            # Analyze individual sets for reps breakdown and weight drops
-            active_sets = [
-                s for s in best_session.sets
-                if s.set_type == "ACTIVE" or (s.reps is not None and s.reps > 0)
-            ]
-            if not active_sets and best_session.sets:
-                active_sets = best_session.sets
+            ordered_sets = sorted(best_session.sets, key=lambda s: s.set_order or 0)
+            active_sets = working_sets(ordered_sets) or ordered_sets  # warm-ups excluded
+            warmup_count = len(ordered_sets) - len(active_sets)
 
-            reps_list = [s.reps for s in active_sets if s.reps is not None]
+            reps_list = [s.reps or 0 for s in active_sets]
             reps_breakdown = " - ".join(str(r) for r in reps_list) if reps_list else (str(best_session.max_reps) if best_session.max_reps else "—")
-            
-            weights_list = [round(s.weight_kg, 1) for s in active_sets if s.weight_kg is not None]
+
+            weights_list = [round(s.weight_kg or 0.0, 1) for s in active_sets]
             working_weight = max(weights_list) if weights_list else best_session.best_weight_kg
 
-            # Detect if weight dropped in subsequent sets (fatigue deload / drop-set)
+            # Detect if weight dropped in later sets (fatigue / drop-set)
             weight_dropped = False
             weight_drop_note = None
             drop_indices = []
@@ -245,8 +244,7 @@ def get_exercise_history_by_week(
                 if drop_indices:
                     weight_dropped = True
                     first_idx = drop_indices[0]
-                    dropped_to = weights_list[first_idx]
-                    weight_drop_note = f"Dropped to {dropped_to} lb on set {first_idx + 1}"
+                    weight_drop_note = f"Dropped to {weights_list[first_idx]:g} lb on set {first_idx + 1}"
 
             sets_detail = [
                 {
@@ -262,6 +260,7 @@ def get_exercise_history_by_week(
                 "week_start": curr_mon.isoformat(),
                 "week_end": curr_sun.isoformat(),
                 "week_label": week_label,
+                "session_date": best_session_dates.get(best_session.id),
                 "status": "TRAINED",
                 "weight_lb": working_weight,
                 "weight_kg": working_weight,
@@ -271,6 +270,7 @@ def get_exercise_history_by_week(
                 "weight_dropped": weight_dropped,
                 "weight_drop_note": weight_drop_note,
                 "sets_detail": sets_detail,
+                "warmup_sets": warmup_count,
                 "reps": best_session.max_reps,
                 "sets": best_session.total_active_sets,
                 "volume_lb": best_session.total_volume_kg,
@@ -283,6 +283,7 @@ def get_exercise_history_by_week(
                 "week_start": curr_mon.isoformat(),
                 "week_end": curr_sun.isoformat(),
                 "week_label": week_label,
+                "session_date": None,
                 "status": "NOT_TRAINED",
                 "weight_lb": None,
                 "weight_kg": None,
@@ -292,6 +293,7 @@ def get_exercise_history_by_week(
                 "weight_dropped": False,
                 "weight_drop_note": None,
                 "sets_detail": [],
+                "warmup_sets": 0,
                 "reps": None,
                 "sets": None,
                 "volume_lb": None,
