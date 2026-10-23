@@ -4,11 +4,13 @@ Today's Training Plan
 Answers "what should I train today and with how much?":
 
 * Detects which gym splits (chest, legs, back, glutes, shoulders) were already
-  done this week (Mon-Sun) and suggests the next one in the usual rotation.
+  done this week (Mon-Sun) and spreads the pending ones over the remaining
+  weekdays, keeping leg/glute days away from hard runs (see run_plan.py).
   If Monday was skipped, Tuesday still suggests chest.
 * For the chosen split, lists the exercises of the last session(s) of that
   split with what was lifted last time (working sets only, no warm-ups) and a
-  double-progression suggestion for this week.
+  double-progression suggestion (last ~2 months of history), adjusted for the
+  runs done/planned around that day.
 """
 
 from collections import defaultdict
@@ -19,8 +21,10 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy.orm import Session, selectinload
 
 from ..database.models import Activity, Exercise, StrengthExercise, StrengthWorkout
-from ..recommendations.engine import _session_summary, build_suggestion, recent_sessions
+from ..recommendations.engine import _session_summary, build_suggestion, history_sessions, with_reps
+from ..workouts.increments import weight_increment
 from ..workouts.naming import DEFAULT_ROTATION, GYM_SPLITS, SPLIT_BY_KEY
+from .run_plan import apply_running_context, get_runs, load_score, plan_week, suggested_split_for
 
 LOOKBACK_WEEKS = 10
 
@@ -78,7 +82,17 @@ def get_today_plan(db: Session, today: Optional[date] = None, split: Optional[st
             last_by_split[a.workout_split] = a
 
     pending = [k for k in rotation if k not in done_this_week]
-    suggested = pending[0] if pending else None
+    week = plan_week(
+        db, today, rotation,
+        {k: a.start_time_local.date() for k, a in done_this_week.items()},
+        bool(done_today),
+    )
+    runs = get_runs(db, today - timedelta(days=1), today + timedelta(days=2), today)
+    suggested = suggested_split_for(week, today)
+    if suggested is None and pending:
+        # Nothing placed today (trained already, weekend, or better on another day):
+        # still offer the pending split that suits today best.
+        suggested = min(pending, key=lambda k: (load_score(runs, today, k)["score"], rotation.index(k)))
 
     splits_out = []
     for k in rotation:
@@ -98,7 +112,7 @@ def get_today_plan(db: Session, today: Optional[date] = None, split: Optional[st
         })
 
     chosen = split if split in SPLIT_BY_KEY else suggested
-    plan = _build_split_plan(db, chosen, today, monday) if chosen else None
+    plan = _build_split_plan(db, chosen, today, monday, runs) if chosen else None
 
     days_left = 6 - today.weekday()  # including today: days_left + 1
     return {
@@ -117,12 +131,16 @@ def get_today_plan(db: Session, today: Optional[date] = None, split: Optional[st
         ],
         "selected_split": chosen,
         "plan": plan,
+        "week": week["days"],
+        "unscheduled": week["unscheduled"],
+        "run_today": runs.get(today),
     }
 
 
-def _build_split_plan(db: Session, split: str, today: date, monday: date) -> Dict[str, Any]:
+def _build_split_plan(db: Session, split: str, today: date, monday: date, runs: Dict[date, Dict[str, Any]]) -> Dict[str, Any]:
     meta = SPLIT_BY_KEY[split]
     start_of_today = datetime.combine(today, datetime.min.time())
+    load = load_score(runs, today, split)
 
     # Last 3 sessions of this split before today (most recent first)
     sessions = (
@@ -150,6 +168,7 @@ def _build_split_plan(db: Session, split: str, today: date, monday: date) -> Dic
             "label": meta["label"],
             "emoji": meta["emoji"],
             "reference_session": None,
+            "load_context": load,
             "exercises": [],
         }
 
@@ -172,16 +191,18 @@ def _build_split_plan(db: Session, split: str, today: date, monday: date) -> Dic
         name_l = (ex.display_name or "").lower()
         if "unknown" in name_l:
             continue
-        rows = recent_sessions(db, ex.id, limit=4, before=start_of_today)
+        rows = history_sessions(db, ex.id, before=start_of_today)
         if not rows:
             continue
-        summaries = [_session_summary(s, when) for s, when in rows]
-        suggestion = build_suggestion(summaries)
+        summaries = with_reps([_session_summary(s, when) for s, when in rows])
         last = summaries[0]
+        suggestion = build_suggestion(summaries, weight_increment(ex.name))
+        suggestion = apply_running_context(suggestion, load, last["weight"], last["reps_at_top"])
         prev = summaries[1] if len(summaries) > 1 else None
         delta = round(last["weight"] - prev["weight"], 1) if prev else None
         exercises_out.append({
             "exercise_id": ex.id,
+            "exercise_key": ex.name,
             "name": ex.display_name,
             "muscle_group": ex.metadata_info.muscle_group if ex.metadata_info else "Other",
             "image_url": _image_for(ex),
@@ -206,5 +227,6 @@ def _build_split_plan(db: Session, split: str, today: date, monday: date) -> Dic
             "total_volume_lb": ref.strength.total_volume_kg if ref.strength else 0,
             "total_sets": ref.strength.total_sets_count if ref.strength else 0,
         },
+        "load_context": load,
         "exercises": exercises_out,
     }

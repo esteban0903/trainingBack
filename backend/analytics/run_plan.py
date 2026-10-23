@@ -1,0 +1,257 @@
+"""
+Running Days vs Gym Loads
+=========================
+The user plans their running days ahead (start of the week or month). Those
+days, plus the runs already done (from Garmin), decide:
+
+* how fresh the legs are for a given gym day -> loads go up as usual, are held,
+  or drop one step (lower-body days only: legs, glutes);
+* on which day of the week each pending gym split fits best, keeping leg and
+  glute days away from hard runs.
+
+Past days use the runs actually recorded; today and future days use the plan.
+"""
+
+from datetime import date, datetime, timedelta
+from itertools import combinations, permutations
+from typing import Any, Dict, List, Optional
+
+from sqlalchemy.orm import Session
+
+from ..database.models import Activity, PlannedRun
+from ..workouts.naming import DEFAULT_ROTATION, SPLIT_BY_KEY
+
+RUN_KINDS: Dict[str, Dict[str, Any]] = {
+    "easy": {"label": "Easy run", "emoji": "🟢", "hard": False},
+    "intervals": {"label": "Intervals", "emoji": "🔴", "hard": True},
+    "tempo": {"label": "Tempo", "emoji": "🟠", "hard": True},
+    "long": {"label": "Long run", "emoji": "🔵", "hard": True},
+    "race": {"label": "Race", "emoji": "🏁", "hard": True},
+}
+
+LOWER_BODY_SPLITS = {"legs", "glutes"}
+GYM_WEEKDAYS = (0, 1, 2, 3, 4)  # Mon-Fri, like the history shows
+
+LEVELS = {
+    0: ("fresh", "Fresh legs"),
+    1: ("caution", "Some running fatigue"),
+    2: ("fatigued", "Legs tired from running"),
+    4: ("heavy", "Heavy running load"),
+}
+
+
+def _done_run_kind(act: Activity) -> str:
+    name = (act.activity_name or "").lower()
+    km = (act.running.distance_meters / 1000.0) if act.running else 0.0
+    if "interval" in name or "fartlek" in name:
+        return "intervals"
+    if "tempo" in name:
+        return "tempo"
+    if "race" in name and "pre-race" not in name:
+        return "race"
+    if "long" in name or km >= 14:
+        return "long"
+    return "easy"
+
+
+def _run_entry(kind: str, source: str, note: Optional[str] = None, km: Optional[float] = None, activity_id: Optional[int] = None) -> Dict[str, Any]:
+    meta = RUN_KINDS.get(kind, RUN_KINDS["easy"])
+    return {
+        "kind": kind,
+        "label": meta["label"],
+        "emoji": meta["emoji"],
+        "hard": meta["hard"],
+        "source": source,  # "done" (recorded in Garmin) or "planned"
+        "note": note,
+        "distance_km": round(km, 1) if km else None,
+        "activity_id": activity_id,
+    }
+
+
+def get_runs(db: Session, start: date, end: date, today: Optional[date] = None) -> Dict[date, Dict[str, Any]]:
+    """Runs per day in [start, end]: recorded runs win; planned runs count for today and the future."""
+    today = today or date.today()
+    out: Dict[date, Dict[str, Any]] = {}
+    for p in db.query(PlannedRun).filter(PlannedRun.run_date >= start, PlannedRun.run_date <= end).all():
+        if p.run_date >= today:
+            out[p.run_date] = _run_entry(p.kind, "planned", p.note)
+    acts = (
+        db.query(Activity)
+        .filter(Activity.activity_type == "RUNNING")
+        .filter(Activity.start_time_local >= datetime.combine(start, datetime.min.time()))
+        .filter(Activity.start_time_local <= datetime.combine(end, datetime.max.time()))
+        .all()
+    )
+    for a in acts:
+        d = a.start_time_local.date()
+        km = (a.running.distance_meters / 1000.0) if a.running else None
+        entry = _run_entry(_done_run_kind(a), "done", a.activity_name, km, a.id)
+        prev = out.get(d)
+        # Two runs the same day: keep the hardest one.
+        if prev is None or prev["source"] == "planned" or (entry["hard"] and not prev["hard"]):
+            out[d] = entry
+    return out
+
+
+def _level(score: int) -> Dict[str, str]:
+    key = max(k for k in LEVELS if k <= score)
+    code, label = LEVELS[key]
+    return {"level": code, "label": label}
+
+
+def load_score(runs: Dict[date, Dict[str, Any]], day: date, split: Optional[str]) -> Dict[str, Any]:
+    """Running fatigue for a gym split on `day` (0 = fresh). Only legs/glutes are affected."""
+    notes: List[str] = []
+    score = 0
+    before, same, after = runs.get(day - timedelta(days=1)), runs.get(day), runs.get(day + timedelta(days=1))
+    race_soon = any((runs.get(day + timedelta(days=i)) or {}).get("kind") == "race" for i in (1, 2))
+    if split in LOWER_BODY_SPLITS:
+        if before:
+            score += 2 if before["hard"] else 1
+            notes.append(f"{before['label']} yesterday")
+        if same:
+            score += 2 if same["hard"] else 1
+            notes.append(f"{same['label']} the same day")
+        if after and after["hard"]:
+            score += 1
+            notes.append(f"{after['label']} tomorrow")
+        if race_soon:
+            score += 2
+            notes.append("race in the next 2 days")
+    elif same and same["kind"] in ("long", "race"):
+        notes.append(f"{same['label']} the same day (upper body, loads unchanged)")
+    return {"score": score, **_level(score), "notes": notes}
+
+
+def apply_running_context(suggestion: Dict[str, Any], ctx: Dict[str, Any], last_weight: float, last_reps: List[int]) -> Dict[str, Any]:
+    """Adjusts one exercise suggestion for running fatigue. Returns a new dict."""
+    s = dict(suggestion)
+    level = ctx["level"]
+    if level == "fresh" or not ctx["notes"]:
+        return s
+    why = ", ".join(ctx["notes"])
+    original = {"action": s["action"], "weight": s["suggested_weight"], "reps": s["suggested_reps"]}
+    inc = s.get("increment") or 5.0
+    reasons = list(s["reasons"])
+
+    if level == "caution":
+        reasons.append(f"Running: {why}. Keep the plan but leave 1-2 reps in reserve.")
+    elif level == "fatigued" and last_weight > 0:
+        if s["action"] in ("INCREASE_WEIGHT", "RETRY_WEIGHT", "ADD_REPS"):
+            lo, hi = min(last_reps or [0]), max(last_reps or [0])
+            s.update({
+                "action": "HOLD",
+                "headline": f"= {last_weight:g} lb",
+                "suggested_weight": last_weight,
+                "suggested_reps": f"{lo}-{hi}" if lo != hi else f"{hi}",
+            })
+        reasons.append(f"Running: {why}. No progression today: same weight and reps as last time, 2 reps in reserve.")
+    elif level == "heavy" and last_weight > 0:
+        new_w = max(round(last_weight - inc, 1), 0.0)
+        s.update({
+            "action": "DELOAD",
+            "headline": f"⬇ {new_w:g} lb",
+            "suggested_weight": new_w,
+            "suggested_reps": s["suggested_reps"],
+        })
+        reasons.append(f"Running: {why}. Go one step lighter ({new_w:g} lb) and keep 2-3 reps in reserve.")
+    else:
+        reasons.append(f"Running: {why}. Take it easy and stop 2 reps short of failure.")
+
+    s["reasons"] = reasons
+    changed = (s["action"], s["suggested_weight"], s["suggested_reps"]) != (original["action"], original["weight"], original["reps"])
+    s["running_adjustment"] = {
+        "level": level,
+        "label": ctx["label"],
+        "notes": ctx["notes"],
+        "changed": changed,
+        "original": original if changed else None,
+    }
+    return s
+
+
+def plan_week(
+    db: Session,
+    today: date,
+    rotation: List[str],
+    done_this_week: Dict[str, date],
+    trained_today: bool,
+) -> Dict[str, Any]:
+    """
+    Suggests on which remaining weekday each pending split goes, keeping
+    leg/glute days away from hard runs; ties keep the usual rotation order
+    and the earliest days.
+    """
+    monday = today - timedelta(days=today.weekday())
+    sunday = monday + timedelta(days=6)
+    runs = get_runs(db, monday - timedelta(days=1), sunday + timedelta(days=2), today)
+
+    pending = [k for k in rotation if k not in done_this_week]
+    busy_days = set(done_this_week.values())
+    first = today + timedelta(days=1) if trained_today else today
+    free_days = [
+        monday + timedelta(days=i)
+        for i in GYM_WEEKDAYS
+        if monday + timedelta(days=i) >= first and monday + timedelta(days=i) not in busy_days
+    ]
+
+    best: Optional[tuple] = None
+    k = min(len(pending), len(free_days))
+    order = {s: i for i, s in enumerate(rotation)}
+    for days in combinations(free_days, k):
+        for splits in permutations(pending, k):
+            fatigue = sum(load_score(runs, d, s)["score"] for d, s in zip(days, splits))
+            inversions = sum(1 for i in range(k) for j in range(i + 1, k) if order[splits[i]] > order[splits[j]])
+            lateness = sum((d - first).days for d in days)
+            cost = (fatigue, inversions, lateness)
+            if best is None or cost < best[0]:
+                best = (cost, list(zip(days, splits)))
+    assigned: Dict[date, str] = dict(best[1]) if best else {}
+
+    days_out = []
+    for i in range(7):
+        d = monday + timedelta(days=i)
+        done_split = next((s for s, dd in done_this_week.items() if dd == d), None)
+        split = done_split or assigned.get(d)
+        gym = None
+        if split:
+            meta = SPLIT_BY_KEY[split]
+            gym = {
+                "split": split,
+                "short": meta["short"],
+                "emoji": meta["emoji"],
+                "status": "done" if done_split else "suggested",
+                "load": load_score(runs, d, split),
+            }
+        days_out.append({
+            "date": d.isoformat(),
+            "weekday": d.strftime("%a"),
+            "is_today": d == today,
+            "is_past": d < today,
+            "run": runs.get(d),
+            "gym": gym,
+        })
+    return {
+        "days": days_out,
+        "assigned": {d.isoformat(): s for d, s in assigned.items()},
+        "unscheduled": [s for s in pending if s not in assigned.values()],
+    }
+
+
+def suggested_split_for(week: Dict[str, Any], day: date) -> Optional[str]:
+    return week["assigned"].get(day.isoformat())
+
+
+def planned_runs_payload(db: Session, start: date, end: date) -> List[Dict[str, Any]]:
+    rows = db.query(PlannedRun).filter(PlannedRun.run_date >= start, PlannedRun.run_date <= end).order_by(PlannedRun.run_date).all()
+    return [{"date": r.run_date.isoformat(), "kind": r.kind, "note": r.note, **{k: RUN_KINDS[r.kind][k] for k in ("label", "emoji", "hard")}} for r in rows]
+
+
+def replace_planned_runs(db: Session, start: date, end: date, runs: List[Dict[str, Any]]) -> None:
+    """Sets the planned runs for [start, end]: days not in `runs` are cleared."""
+    db.query(PlannedRun).filter(PlannedRun.run_date >= start, PlannedRun.run_date <= end).delete(synchronize_session=False)
+    for r in runs:
+        d = r["date"]
+        if start <= d <= end:
+            db.add(PlannedRun(run_date=d, kind=r["kind"], note=(r.get("note") or None)))
+    db.flush()

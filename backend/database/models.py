@@ -207,3 +207,31 @@ class AppMeta(Base):
 
     key: Mapped[str] = mapped_column(String(50), primary_key=True)
     value: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+
+class PlannedRun(Base):
+    """Running days the user plans ahead (week/month), used to adjust gym loads."""
+    __tablename__ = "planned_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_date: Mapped[date] = mapped_column(Date, unique=True, index=True, nullable=False)
+    kind: Mapped[str] = mapped_column(String(20), default="easy", nullable=False)  # easy, intervals, tempo, long, race
+    note: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class GarminWorkoutPush(Base):
+    """Log (and backup) of every gym workout updated/scheduled in Garmin Connect."""
+    __tablename__ = "garmin_workout_pushes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    target_date: Mapped[date] = mapped_column(Date, index=True, nullable=False)
+    split: Mapped[str] = mapped_column(String(30), nullable=False)
+    garmin_workout_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    workout_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    scheduled_workout_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="SUCCESS")  # SUCCESS, FAILED, DRY_RUN, SKIPPED
+    message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    changes_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # what was changed per exercise
+    backup_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # workout as it was before the update

@@ -8,7 +8,7 @@ Exercises, Custom Metadata, History, and Recommendations.
 
 import os
 import urllib.parse
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from functools import lru_cache
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
@@ -26,11 +26,13 @@ from ..analytics.weekly_summary import get_weekly_calendar
 from ..analytics.running_analytics import get_running_analytics
 from ..analytics.manual import CATEGORIES as MANUAL_CATEGORIES, to_full_dict as manual_to_dict
 from ..analytics.plan import get_today_plan
+from ..analytics.run_plan import RUN_KINDS, planned_runs_payload, replace_planned_runs
 from ..database.models import (
     Activity,
     Exercise,
     ExerciseMetadata,
     ExerciseSet,
+    GarminWorkoutPush,
     ManualSession,
     RunningActivity,
     RunningSplit,
@@ -46,6 +48,7 @@ from ..workouts.sets import (
 )
 from ..database.session import get_db
 from ..garmin.service import garmin_service
+from ..garmin.workout_push import local_today, push_session, push_to_dict, restore_push
 from ..recommendations.engine import (
     generate_exercise_recommendation,
     get_all_recommendations,
@@ -116,6 +119,24 @@ class ManualSessionPayload(BaseModel):
     remove_photo: bool = False
 
 
+class PlannedRunItem(BaseModel):
+    date: date
+    kind: str = "easy"
+    note: Optional[str] = Field(None, max_length=200)
+
+
+class PlannedRunsPayload(BaseModel):
+    start: date
+    end: date
+    runs: List[PlannedRunItem] = []
+
+
+class WorkoutPushRequest(BaseModel):
+    date: Optional[date] = None
+    split: Optional[str] = None
+    dry_run: bool = False
+
+
 # --- Status and Sync Endpoints ---
 @router.get("/status")
 def get_system_status(db: Session = Depends(get_db)):
@@ -143,7 +164,8 @@ def trigger_sync_get(
     authorization: Optional[str] = Header(None),
     db: Session = Depends(get_db)
 ):
-    """Cron-compatible GET endpoint for automated daily synchronization (e.g. Vercel Cron)."""
+    """Cron-compatible GET endpoint for automated daily synchronization (e.g. Vercel Cron).
+    After syncing, tomorrow's gym workout is updated in Garmin and scheduled (GARMIN_AUTO_PUSH=false disables it)."""
     _check_cron_secret(authorization)
     try:
         res = garmin_service.sync_activities(
@@ -151,9 +173,14 @@ def trigger_sync_get(
             start_date_str=start_date,
             limit=limit or 100
         )
-        return res
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+    if os.getenv("GARMIN_AUTO_PUSH", "true").lower() in ("true", "1", "yes") and not garmin_service.mock_mode:
+        try:
+            res["workout_push"] = push_session(db, garmin_service._get_client(), local_today() + timedelta(days=1))
+        except Exception as e:
+            res["workout_push"] = {"status": "FAILED", "message": str(e)}
+    return res
 
 
 # --- Calendar Views (Week & Month) ---
@@ -499,6 +526,74 @@ def get_plan_today(
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
     return get_today_plan(db, dt, split)
+
+
+# --- Planned running days (used to adjust gym loads and spread the week) ---
+@router.get("/running/kinds")
+def list_run_kinds():
+    return [{"key": k, **v} for k, v in RUN_KINDS.items()]
+
+
+@router.get("/running/planned")
+def get_planned_runs(
+    start: str = Query(..., description="YYYY-MM-DD"),
+    end: str = Query(..., description="YYYY-MM-DD"),
+    db: Session = Depends(get_db),
+):
+    try:
+        s, e = (datetime.strptime(x[:10], "%Y-%m-%d").date() for x in (start, end))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
+    return planned_runs_payload(db, s, e)
+
+
+@router.put("/running/planned")
+def set_planned_runs(payload: PlannedRunsPayload, db: Session = Depends(get_db)):
+    """Replaces the planned runs of [start, end] (a week or a month) with `runs`."""
+    if payload.end < payload.start or (payload.end - payload.start).days > 62:
+        raise HTTPException(status_code=400, detail="Range must be at most ~2 months")
+    for r in payload.runs:
+        if r.kind not in RUN_KINDS:
+            raise HTTPException(status_code=400, detail=f"kind must be one of {list(RUN_KINDS)}")
+    replace_planned_runs(db, payload.start, payload.end, [r.model_dump() for r in payload.runs])
+    db.commit()
+    return planned_runs_payload(db, payload.start, payload.end)
+
+
+# --- Gym workouts -> Garmin Connect ---
+@router.post("/garmin/workouts/push")
+def push_workout_to_garmin(payload: WorkoutPushRequest = WorkoutPushRequest(), db: Session = Depends(get_db)):
+    """Updates the Garmin workout for a day's gym session and schedules it (default: tomorrow, planner's split)."""
+    if garmin_service.mock_mode:
+        raise HTTPException(status_code=400, detail="Not available in mock mode")
+    target = payload.date or (local_today() + timedelta(days=1))
+    try:
+        return push_session(db, garmin_service._get_client(), target, payload.split, payload.dry_run)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/garmin/workouts/pushes")
+def list_workout_pushes(limit: int = Query(10, ge=1, le=50), db: Session = Depends(get_db)):
+    rows = (
+        db.query(GarminWorkoutPush)
+        .filter(GarminWorkoutPush.status != "DRY_RUN")
+        .order_by(GarminWorkoutPush.id.desc())
+        .limit(limit)
+        .all()
+    )
+    return [push_to_dict(p) for p in rows]
+
+
+@router.post("/garmin/workouts/pushes/{push_id}/restore")
+def restore_workout_push(push_id: int, db: Session = Depends(get_db)):
+    """Puts the Garmin workout back exactly as it was before that push."""
+    try:
+        return restore_push(db, garmin_service._get_client(), push_id)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 # --- Manual sessions (therapy / strengthening / mobility) ---

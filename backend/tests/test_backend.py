@@ -235,7 +235,7 @@ def test_recommendation_engine_suggests_progression(test_db):
     rec = generate_exercise_recommendation(test_db, ex)
     assert rec is not None
     assert rec["action"] == "INCREASE_WEIGHT"
-    assert rec["suggested_weight"] == 140.0  # +5 lb
+    assert rec["suggested_weight"] == 145.0  # bench press moves in 10 lb steps
     assert rec["suggested_sets"] == 3
     assert len(rec["reasons"]) >= 2
     assert "135 lb" in rec["reasons"][0]
