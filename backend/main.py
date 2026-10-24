@@ -106,6 +106,12 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Owner-only writes (anyone can read; changes need ADMIN_TOKEN). Registered BEFORE
+# CORS so CORS stays the outer layer and 401s still carry CORS headers.
+from .auth import owner_only_middleware
+
+app.middleware("http")(owner_only_middleware)
+
 # CORS configuration
 origins = [
     "http://localhost:3000",

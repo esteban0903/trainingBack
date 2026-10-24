@@ -11,7 +11,7 @@ import urllib.parse
 from datetime import date, datetime, timedelta
 from functools import lru_cache
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from fastapi.responses import Response
@@ -62,6 +62,7 @@ from ..media.service import (
     set_media_choice,
 )
 from ..garmin.service import garmin_service
+from ..auth import admin_token, is_owner, protection_enabled
 from ..garmin.exercise_fix import fix_garmin_workouts
 from ..garmin.workout_push import local_today, push_session, push_to_dict, restore_push
 from ..recommendations.engine import (
@@ -111,12 +112,19 @@ def exercise_image(db: Session, ex: Exercise) -> Optional[str]:
 
 
 def _check_cron_secret(authorization: Optional[str]) -> None:
-    """If CRON_SECRET is configured (Vercel sends it as a Bearer token), require it."""
+    """If CRON_SECRET is configured (Vercel sends it as a Bearer token), require it (the owner key works too)."""
     secret = os.getenv("CRON_SECRET")
-    if secret and authorization != f"Bearer {secret}":
+    owner = admin_token()
+    if secret and authorization != f"Bearer {secret}" and not (owner and authorization == f"Bearer {owner}"):
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 router = APIRouter()
+
+
+@router.get("/auth/check")
+def auth_check(request: Request):
+    """Is write protection on, and is this request the owner? (used by the frontend to show/hide edit buttons)"""
+    return {"protected": protection_enabled(), "owner": (not protection_enabled()) or is_owner(request)}
 
 
 # --- Pydantic Schemas ---
