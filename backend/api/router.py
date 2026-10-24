@@ -14,7 +14,8 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func
-from sqlalchemy.orm import Session
+from fastapi.responses import Response
+from sqlalchemy.orm import Session, defer
 
 from ..analytics.progression import (
     analyze_progression,
@@ -28,6 +29,7 @@ from ..analytics.manual import CATEGORIES as MANUAL_CATEGORIES, to_full_dict as 
 from ..analytics.plan import get_today_plan
 from ..analytics.run_plan import RUN_KINDS, planned_runs_payload, replace_planned_runs
 from ..database.models import (
+    ExerciseMedia,
     Activity,
     Exercise,
     ExerciseMetadata,
@@ -47,6 +49,16 @@ from ..workouts.sets import (
     recompute_workout_aggregates,
 )
 from ..database.session import get_db
+from ..media.exercisedb import (
+    ensure_media,
+    fill_missing_media,
+    invalidate_versions,
+    media_info,
+    media_path,
+    media_versions,
+    search as exercisedb_search,
+    set_media_by_external_id,
+)
 from ..garmin.service import garmin_service
 from ..garmin.workout_push import local_today, push_session, push_to_dict, restore_push
 from ..recommendations.engine import (
@@ -78,6 +90,21 @@ def resolve_image(ex_name: str, current_img: Optional[str] = None) -> Optional[s
     if current_img:
         return current_img
     return _picture_index().get(_clean_key(ex_name or ""))
+
+
+def exercise_image(db: Session, ex: Exercise) -> Optional[str]:
+    """
+    Image priority: a custom URL set by the user > ExerciseDB GIF stored in our DB
+    > the old static picture in /pictures.
+    """
+    meta = ex.metadata_info
+    raw = meta.image_url if meta and meta.image_url else ex.image_url
+    if raw and not raw.startswith("/pictures/"):
+        return raw
+    version = media_versions(db).get(ex.id)
+    if version:
+        return media_path(ex.id, version)
+    return resolve_image(ex.display_name, raw)
 
 
 def _check_cron_secret(authorization: Optional[str]) -> None:
@@ -151,9 +178,21 @@ def trigger_sync(payload: SyncRequest = SyncRequest(), db: Session = Depends(get
             start_date_str=payload.start_date,
             limit=payload.limit or 100
         )
-        return res
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+    res["exercise_media"] = _fill_media_safely(db)
+    return res
+
+
+def _fill_media_safely(db: Session) -> Dict[str, Any]:
+    """New exercises get their ExerciseDB GIF right after the sync (never breaks the sync)."""
+    try:
+        out = fill_missing_media(db, max_items=6, time_budget_s=15.0)
+        invalidate_versions()
+        return out
+    except Exception as e:
+        db.rollback()
+        return {"status": "FAILED", "message": str(e)}
 
 
 @router.get("/sync")
@@ -175,6 +214,7 @@ def trigger_sync_get(
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+    res["exercise_media"] = _fill_media_safely(db)
     if os.getenv("GARMIN_AUTO_PUSH", "true").lower() in ("true", "1", "yes") and not garmin_service.mock_mode:
         try:
             res["workout_push"] = push_session(db, garmin_service._get_client(), local_today() + timedelta(days=1))
@@ -305,8 +345,7 @@ def get_activity_detail(activity_id: int, db: Session = Depends(get_db)):
                 })
 
             muscle_grp = se.exercise.metadata_info.muscle_group if se.exercise.metadata_info else "Other"
-            raw_img = se.exercise.metadata_info.image_url if se.exercise.metadata_info and se.exercise.metadata_info.image_url else se.exercise.image_url
-            img_url = resolve_image(se.exercise.display_name, raw_img)
+            img_url = exercise_image(db, se.exercise)
 
             exercises_data.append({
                 "exercise_instance_id": se.id,
@@ -376,8 +415,7 @@ def list_exercises(
             continue
 
         meta = ex.metadata_info
-        raw_img = meta.image_url if meta and meta.image_url else ex.image_url
-        img_url = resolve_image(ex.display_name, raw_img)
+        img_url = exercise_image(db, ex)
 
         result.append({
             "id": ex.id,
@@ -437,8 +475,13 @@ def get_exercise_history(exercise_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="Exercise not found")
 
     meta = ex.metadata_info
-    raw_img = meta.image_url if meta and meta.image_url else ex.image_url
-    img_url = resolve_image(ex.display_name, raw_img)
+    img_url = exercise_image(db, ex)
+    media_row = (
+        db.query(ExerciseMedia)
+        .options(defer(ExerciseMedia.data))
+        .filter(ExerciseMedia.exercise_id == ex.id)
+        .first()
+    )
     history_weeks = get_exercise_history_by_week(db, exercise_id)
     rec = generate_exercise_recommendation(db, ex)
 
@@ -458,6 +501,7 @@ def get_exercise_history(exercise_id: int, db: Session = Depends(get_db)):
         "exercise_name": ex.display_name,
         "muscle_group": meta.muscle_group if meta else "Other",
         "image_url": img_url,
+        "media": media_info(media_row),
         "notes": meta.notes if meta else None,
         "all_time_pr_weight_lb": best_instance.best_weight_kg if best_instance else 0.0,
         "all_time_pr_weight_kg": best_instance.best_weight_kg if best_instance else 0.0,
@@ -704,3 +748,102 @@ def rebuild_history_endpoint(
     stats = rebuild_history(db)
     db.commit()
     return {"status": "OK", **stats}
+
+
+# --- Exercise media (ExerciseDB GIFs stored in our DB) ---
+class MediaChoiceRequest(BaseModel):
+    external_id: str = Field(..., min_length=1, max_length=50)
+
+
+@router.get("/exercises/{exercise_id}/media")
+def get_exercise_media(exercise_id: int, db: Session = Depends(get_db)):
+    row = db.query(ExerciseMedia).filter(ExerciseMedia.exercise_id == exercise_id).first()
+    if not row or row.status != "OK" or not row.data:
+        raise HTTPException(status_code=404, detail="No media for this exercise")
+    # URL carries ?v=<updated_at>, so the browser/CDN can cache it forever
+    return Response(
+        content=row.data,
+        media_type=row.content_type or "image/gif",
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
+
+
+@router.get("/exercises/{exercise_id}/media/candidates")
+def get_media_candidates(
+    exercise_id: int,
+    q: Optional[str] = Query(None, description="Search text (defaults to the exercise name)"),
+    db: Session = Depends(get_db),
+):
+    ex = db.query(Exercise).filter(Exercise.id == exercise_id).first()
+    if not ex:
+        raise HTTPException(status_code=404, detail="Exercise not found")
+    try:
+        results = exercisedb_search(q or ex.display_name, limit=12)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"ExerciseDB unavailable: {e}")
+    return [
+        {
+            "external_id": r["external_id"],
+            "name": r["name"],
+            "gif_url": r["gif_url"],
+            "target_muscles": r["target_muscles"],
+            "equipments": r["equipments"],
+        }
+        for r in results
+    ]
+
+
+@router.put("/exercises/{exercise_id}/media")
+def choose_exercise_media(exercise_id: int, payload: MediaChoiceRequest, db: Session = Depends(get_db)):
+    ex = db.query(Exercise).filter(Exercise.id == exercise_id).first()
+    if not ex:
+        raise HTTPException(status_code=404, detail="Exercise not found")
+    try:
+        row = set_media_by_external_id(db, ex, payload.external_id)
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=502, detail=f"Could not download from ExerciseDB: {e}")
+    invalidate_versions()
+    return {"image_url": media_path(ex.id, int(row.updated_at.timestamp())), "media": media_info(row)}
+
+
+@router.post("/exercises/{exercise_id}/media/refresh")
+def refresh_exercise_media(exercise_id: int, db: Session = Depends(get_db)):
+    """Re-run the automatic match for one exercise (also unlocks a previous manual choice)."""
+    ex = db.query(Exercise).filter(Exercise.id == exercise_id).first()
+    if not ex:
+        raise HTTPException(status_code=404, detail="Exercise not found")
+    row = db.query(ExerciseMedia).filter(ExerciseMedia.exercise_id == ex.id).first()
+    if row:
+        row.locked = False
+    row = ensure_media(db, ex, force=True)
+    invalidate_versions()
+    return {"media": media_info(row), "image_url": exercise_image(db, ex)}
+
+
+@router.post("/media/fill")
+def fill_media_endpoint(
+    max_items: int = Query(8, ge=1, le=40),
+    db: Session = Depends(get_db),
+):
+    """Fetch GIFs for exercises that don't have one yet. Call repeatedly until remaining == 0."""
+    out = fill_missing_media(db, max_items=max_items, time_budget_s=40.0)
+    invalidate_versions()
+    return out
+
+
+@router.get("/media/status")
+def media_status(db: Session = Depends(get_db)):
+    rows = {r.exercise_id: r for r in db.query(ExerciseMedia).options(defer(ExerciseMedia.data)).all()}
+    out = []
+    for ex in db.query(Exercise).order_by(Exercise.display_name.asc()).all():
+        r = rows.get(ex.id)
+        out.append({
+            "exercise_id": ex.id,
+            "name": ex.display_name,
+            "status": r.status if r else "MISSING",
+            "external_name": r.external_name if r else None,
+            "match_score": r.match_score if r else None,
+            "locked": r.locked if r else False,
+        })
+    return out

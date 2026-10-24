@@ -46,11 +46,10 @@ def _rotation_order(acts: List[Activity]) -> List[str]:
     )
 
 
-def _image_for(ex: Exercise) -> Optional[str]:
-    from ..api.router import resolve_image  # local import to avoid a cycle
+def _image_for(db: Session, ex: Exercise) -> Optional[str]:
+    from ..api.router import exercise_image  # local import to avoid a cycle
 
-    raw = ex.metadata_info.image_url if ex.metadata_info and ex.metadata_info.image_url else ex.image_url
-    return resolve_image(ex.display_name, raw)
+    return exercise_image(db, ex)
 
 
 def get_today_plan(db: Session, today: Optional[date] = None, split: Optional[str] = None) -> Dict[str, Any]:
@@ -205,7 +204,7 @@ def _build_split_plan(db: Session, split: str, today: date, monday: date, runs: 
             "exercise_key": ex.name,
             "name": ex.display_name,
             "muscle_group": ex.metadata_info.muscle_group if ex.metadata_info else "Other",
-            "image_url": _image_for(ex),
+            "image_url": _image_for(db, ex),
             "skipped_last_time": was_skipped,
             "last": last,
             "previous": prev,

@@ -17,6 +17,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    LargeBinary,
     String,
     Text,
     func,
@@ -235,3 +236,26 @@ class GarminWorkoutPush(Base):
     message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     changes_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # what was changed per exercise
     backup_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # workout as it was before the update
+
+
+class ExerciseMedia(Base):
+    """Animated GIF + info for an exercise, downloaded once from ExerciseDB and served by our API."""
+    __tablename__ = "exercise_media"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    exercise_id: Mapped[int] = mapped_column(Integer, ForeignKey("exercises.id", ondelete="CASCADE"), unique=True, index=True, nullable=False)
+    source: Mapped[str] = mapped_column(String(30), default="exercisedb", nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="PENDING", nullable=False)  # OK, NOT_FOUND, ERROR
+    external_id: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    external_name: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    source_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    content_type: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    data: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True)
+    target_muscles: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # JSON list
+    secondary_muscles: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # JSON list
+    equipments: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # JSON list
+    instructions: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # JSON list
+    match_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    locked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)  # chosen by the user: never auto-replaced
+    message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

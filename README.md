@@ -32,6 +32,11 @@ High-performance FastAPI backend for synchronizing, analyzing, and serving Garmi
 - **Automatic migrations**: new columns/tables are created on startup (`backend/database/migrations.py`), no manual SQL.
   `POST /api/maintenance/rebuild-history` re-applies naming + warm-up detection to all history.
 
+- **Exercise animations (ExerciseDB)**: each exercise's GIF, target muscles and steps are looked up in the free
+  ExerciseDB V1 API, downloaded **once** and stored in `exercise_media` (served by `GET /api/exercises/{id}/media`,
+  cached forever by the browser). New exercises are filled automatically after every sync; `POST /api/media/fill`
+  fills the rest in batches; a wrong match can be replaced from the exercise page (that choice is locked).
+
 ## ⚙️ Environment Variables
 
 Configure the following variables in your hosting provider (Render, Railway, Fly.io, etc.):
