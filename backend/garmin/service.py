@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from .inspect_account import get_tokenstore_path, init_garmin_client
 from .mock_provider import generate_mock_dataset
 from ..activities.parser import (
+    fill_effort_metrics,
     parse_activity_summary,
     parse_running_activity,
     parse_strength_workout,
@@ -105,7 +106,8 @@ class GarminService:
                 # 1. Check if activity already exists in database
                 existing = db.query(Activity).filter(Activity.garmin_activity_id == garmin_id).first()
                 if existing:
-                    # Skip duplicate
+                    # Already stored: only fill Garmin's effort metrics if they were missing
+                    fill_effort_metrics(existing, raw_act)
                     continue
 
                 # 2. Parse summary

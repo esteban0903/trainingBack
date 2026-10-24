@@ -49,6 +49,11 @@ class Activity(Base):
     calories: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     average_hr: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     max_hr: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # Garmin's own effort metrics (personalized by the watch)
+    aerobic_te: Mapped[Optional[float]] = mapped_column(Float, nullable=True)     # Training Effect 0-5
+    anaerobic_te: Mapped[Optional[float]] = mapped_column(Float, nullable=True)   # Training Effect 0-5
+    training_load: Mapped[Optional[float]] = mapped_column(Float, nullable=True)  # Garmin "activity training load"
+    metrics_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # extra Garmin metrics (HR zones, label, RPE...)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -288,3 +293,23 @@ class MediaCatalog(Base):
     target: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     media_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)  # GIF, or first photo for freedb
     details_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # muscles, equipment, steps
+
+
+class DailyWellness(Base):
+    """Garmin's daily recovery picture (fetched on each sync): used to adjust gym loads."""
+    __tablename__ = "daily_wellness"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    day: Mapped[date] = mapped_column(Date, unique=True, index=True, nullable=False)
+    readiness_score: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)       # Training Readiness 0-100
+    readiness_level: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)    # POOR, LOW, MODERATE, HIGH, PRIME
+    readiness_feedback: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    recovery_minutes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)      # recovery time left at the reading
+    readiness_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    sleep_score: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    sleep_seconds: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    hrv_last_night: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    hrv_weekly_avg: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    hrv_status: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)         # BALANCED, UNBALANCED, LOW, POOR
+    resting_hr: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

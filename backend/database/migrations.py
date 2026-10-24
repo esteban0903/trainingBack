@@ -34,6 +34,10 @@ NEW_COLUMNS: Dict[str, List[Tuple[str, str]]] = {
     "activities": [
         ("original_name", "VARCHAR(255)"),
         ("workout_split", "VARCHAR(30)"),
+        ("aerobic_te", "FLOAT"),
+        ("anaerobic_te", "FLOAT"),
+        ("training_load", "FLOAT"),
+        ("metrics_json", "TEXT"),
     ],
     "exercise_sets": [
         ("set_type_source", "VARCHAR(10)"),

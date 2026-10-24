@@ -6,6 +6,7 @@ Handles missing fields gracefully, converts units (grams -> kg, m/s -> min/km),
 and groups strength sets cleanly into exercise sessions.
 """
 
+import json
 import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
@@ -87,7 +88,41 @@ def parse_activity_summary(raw: Dict[str, Any]) -> Dict[str, Any]:
         "calories": int(raw.get("calories")) if raw.get("calories") is not None else None,
         "average_hr": int(round(raw.get("averageHR"))) if raw.get("averageHR") is not None else None,
         "max_hr": int(round(raw.get("maxHR"))) if raw.get("maxHR") is not None else None,
+        **effort_metrics(raw),
     }
+
+
+def effort_metrics(raw: Dict[str, Any]) -> Dict[str, Optional[float]]:
+    """Garmin's Training Effect / training load from an activity summary (None when missing)."""
+    def f(*keys):
+        for k in keys:
+            v = raw.get(k)
+            if v is not None:
+                try:
+                    return round(float(v), 2)
+                except (TypeError, ValueError):
+                    return None
+        return None
+
+    extra = {k: raw[k] for k in EXTRA_METRIC_KEYS if raw.get(k) not in (None, "")}
+    return {
+        "aerobic_te": f("aerobicTrainingEffect"),
+        "anaerobic_te": f("anaerobicTrainingEffect"),
+        "training_load": f("activityTrainingLoad", "trainingLoad"),
+        "metrics_json": json.dumps(extra) if extra else None,
+    }
+
+
+# Extra Garmin summary fields kept for the effort analysis (only the ones present are stored)
+EXTRA_METRIC_KEYS = (
+    "trainingEffectLabel",
+    "hrTimeInZone_1", "hrTimeInZone_2", "hrTimeInZone_3", "hrTimeInZone_4", "hrTimeInZone_5",
+    "vO2MaxValue", "avgPower", "normPower", "maxPower",
+    "averageRunningCadenceInStepsPerMinute", "avgGroundContactTime", "avgVerticalOscillation",
+    "differenceBodyBattery", "moderateIntensityMinutes", "vigorousIntensityMinutes",
+    "directWorkoutFeel", "directWorkoutRpe", "minHR",
+    "aerobicTrainingEffectMessage", "anaerobicTrainingEffectMessage",
+)
 
 
 def parse_running_activity(
@@ -317,3 +352,13 @@ def parse_strength_workout(
 
     return workout
 
+
+
+def fill_effort_metrics(activity: Activity, raw: Dict[str, Any]) -> bool:
+    """Backfills Training Effect / training load on an already stored activity. True if something changed."""
+    changed = False
+    for k, v in effort_metrics(raw).items():
+        if v is not None and getattr(activity, k, None) is None:
+            setattr(activity, k, v)
+            changed = True
+    return changed

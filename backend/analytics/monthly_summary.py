@@ -149,6 +149,9 @@ def get_monthly_calendar(
     current_day = grid_start
     today = date.today()
 
+    from .run_plan import planned_sessions_by_day
+
+    planned_by_day = planned_sessions_by_day(db, current_day, grid_end)
     while current_day <= grid_end:
         current_week_days = []
         for i in range(7):
@@ -160,6 +163,8 @@ def get_monthly_calendar(
                 "is_current_month": (current_day.month == first_day_of_month.month),
                 "is_today": (current_day == today),
                 "activities": activities_by_date.get(day_str, []),
+                "planned_run": planned_by_day.get(day_str)
+                if not any(a.get("type") == "RUNNING" for a in activities_by_date.get(day_str, [])) else None,
             })
             current_day += timedelta(days=1)
         weeks.append(current_week_days)

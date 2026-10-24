@@ -74,7 +74,9 @@ from ..media.service import (
 )
 from ..garmin.service import garmin_service
 from ..auth import admin_token, is_owner, protection_enabled
+from ..activities.parser import fill_effort_metrics
 from ..garmin.exercise_fix import fix_garmin_workouts
+from ..garmin.wellness import sync_wellness
 from ..garmin.workout_push import local_today, push_session, push_to_dict, restore_push
 from ..recommendations.engine import (
     generate_exercise_recommendation,
@@ -213,7 +215,20 @@ def trigger_sync(payload: SyncRequest = SyncRequest(), db: Session = Depends(get
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     res["exercise_media"] = _fill_media_safely(db)
+    res["wellness"] = _sync_wellness_safely(db)
     return res
+
+
+def _sync_wellness_safely(db: Session) -> Dict[str, Any]:
+    """Garmin Training Readiness / sleep / HRV of the last days (never breaks the sync)."""
+    if garmin_service.mock_mode:
+        return {"status": "SKIPPED"}
+    try:
+        stored = sync_wellness(db, garmin_service._get_client(), local_today(), days=2)
+        return {"status": "OK", "days": list(stored)}
+    except Exception as e:
+        db.rollback()
+        return {"status": "FAILED", "message": str(e)}
 
 
 def _fill_media_safely(db: Session) -> Dict[str, Any]:
@@ -247,6 +262,7 @@ def trigger_sync_get(
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     res["exercise_media"] = _fill_media_safely(db)
+    res["wellness"] = _sync_wellness_safely(db)
     if os.getenv("GARMIN_AUTO_PUSH", "true").lower() in ("true", "1", "yes") and not garmin_service.mock_mode:
         try:
             res["workout_push"] = push_session(db, garmin_service._get_client(), local_today() + timedelta(days=1))
@@ -287,6 +303,27 @@ def get_month_view(
 
 
 # --- Activity Detail Endpoints ---
+LEVEL_ADVICE = {
+    "fresh": "Leg/glute day the day after: loads can progress as usual.",
+    "caution": "Leg/glute day the day after: same plan, leave 1-2 reps in reserve.",
+    "fatigued": "Leg/glute day the day after: no progression (same weight and reps).",
+    "heavy": "Leg/glute day the day after: one step lighter.",
+}
+
+
+def run_effort_with_gym_impact(db: Session, act: Activity) -> Dict[str, Any]:
+    """Effort of a run for this runner + what it means for a leg/glute day the next day."""
+    from ..analytics.run_plan import get_runs, load_score
+    from ..running.effort import analyze_activity
+
+    res = analyze_activity(db, act)
+    d = act.start_time_local.date()
+    runs = get_runs(db, d - timedelta(days=1), d + timedelta(days=3), today=d + timedelta(days=1))
+    impact = load_score(runs, d + timedelta(days=1), "legs")
+    res["gym_impact"] = {"level": impact["level"], "label": impact["label"], "advice": LEVEL_ADVICE[impact["level"]], "notes": impact["notes"]}
+    return res
+
+
 @router.get("/activities/{activity_id}")
 def get_activity_detail(activity_id: int, db: Session = Depends(get_db)):
     act = db.query(Activity).filter(Activity.id == activity_id).first()
@@ -406,6 +443,11 @@ def get_activity_detail(activity_id: int, db: Session = Depends(get_db)):
             "exercises": exercises_data,
         }
 
+    if act.activity_type == "RUNNING" and act.running:
+        try:
+            base_data["effort"] = run_effort_with_gym_impact(db, act)
+        except Exception as e:  # the analysis must never break the activity page
+            logger.warning(f"Effort analysis failed for activity {act.id}: {e}")
     return base_data
 
 
@@ -605,6 +647,45 @@ def get_plan_today(
 
 
 # --- Planned running days (used to adjust gym loads and spread the week) ---
+@router.get("/running/recent-effort")
+def recent_run_effort(limit: int = 6, db: Session = Depends(get_db)):
+    """Last runs, each judged against the runner's own history; the latest one also says what it means for the gym."""
+    from ..running.effort import analyze_many
+
+    limit = max(1, min(limit, 20))
+    acts = (
+        db.query(Activity)
+        .filter(Activity.activity_type == "RUNNING")
+        .order_by(Activity.start_time_local.desc())
+        .limit(limit)
+        .all()
+    )
+    if not acts:
+        return {"runs": [], "latest_gym_impact": None}
+    analyses = analyze_many(db, acts)
+    runs = []
+    for a in acts:
+        res = analyses[a.id]
+        runs.append({
+            "activity_id": a.id,
+            "name": a.activity_name,
+            "date": res["date"],
+            "distance_km": round(a.running.distance_meters / 1000, 2) if a.running and a.running.distance_meters else None,
+            "type": res["type"],
+            "type_label": res["type_label"],
+            "effort": res["effort"],
+            "effort_label": res["effort_label"],
+            "verdict": res["verdict"],
+            "reasons": res["reasons"],
+        })
+    latest = None
+    try:
+        latest = run_effort_with_gym_impact(db, acts[0])["gym_impact"]
+    except Exception as e:  # never break the page for this
+        logger.warning(f"gym impact failed: {e}")
+    return {"runs": runs, "latest_gym_impact": latest}
+
+
 @router.get("/running/kinds")
 def list_run_kinds():
     return [{"key": k, **v} for k, v in RUN_KINDS.items()]
@@ -862,6 +943,31 @@ def delete_manual_session(session_id: int, db: Session = Depends(get_db)):
 
 
 # --- Maintenance: re-apply naming + warm-up detection to all history ---
+@router.post("/maintenance/backfill-garmin-metrics")
+def backfill_garmin_metrics(
+    limit: int = Query(600, ge=10, le=1500),
+    wellness_days: int = Query(14, ge=0, le=60),
+    db: Session = Depends(get_db),
+):
+    """
+    One-off: fills Training Effect / training load / HR zones... on activities stored
+    before those fields existed (one Garmin request), plus the last days of readiness.
+    """
+    if garmin_service.mock_mode:
+        raise HTTPException(status_code=400, detail="Not available in mock mode")
+    client = garmin_service._get_client()
+    raw = client.get_activities(0, limit) or []
+    by_id = {a.garmin_activity_id: a for a in db.query(Activity).all()}
+    updated = 0
+    for r in raw:
+        a = by_id.get(int(r.get("activityId") or 0))
+        if a is not None and fill_effort_metrics(a, r):
+            updated += 1
+    db.commit()
+    wellness = sync_wellness(db, client, local_today(), days=wellness_days) if wellness_days else {}
+    return {"activities_checked": len(raw), "activities_updated": updated, "wellness_days": len(wellness)}
+
+
 @router.post("/maintenance/rebuild-history")
 def rebuild_history_endpoint(
     authorization: Optional[str] = Header(None),

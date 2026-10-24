@@ -14,7 +14,7 @@ Past days use the runs actually recorded; today and future days use the plan.
 
 from datetime import date, datetime, timedelta
 from itertools import combinations, permutations
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
@@ -82,15 +82,56 @@ def get_runs(db: Session, start: date, end: date, today: Optional[date] = None) 
         .filter(Activity.start_time_local <= datetime.combine(end, datetime.max.time()))
         .all()
     )
+    from ..running.effort import analyze_many
+
+    analysis = analyze_many(db, acts) if acts else {}
+    rank = {"easy": 0, "moderate": 1, "hard": 2}
     for a in acts:
         d = a.start_time_local.date()
         km = (a.running.distance_meters / 1000.0) if a.running else None
-        entry = _run_entry(_done_run_kind(a), "done", a.activity_name, km, a.id)
+        res = analysis.get(a.id) or {}
+        kind = res.get("type") or _done_run_kind(a)
+        entry = _run_entry(kind, "done", a.activity_name, km, a.id)
+        if res:
+            # what the run really was FOR THIS RUNNER (history + Garmin metrics), not just its name
+            entry["effort"] = res["effort"]
+            entry["effort_label"] = res["effort_label"]
+            entry["hard"] = res["effort"] == "hard"
         prev = out.get(d)
         # Two runs the same day: keep the hardest one.
-        if prev is None or prev["source"] == "planned" or (entry["hard"] and not prev["hard"]):
+        if prev is None or prev["source"] == "planned" or rank.get(entry.get("effort"), 1) > rank.get(prev.get("effort"), 1):
             out[d] = entry
     return out
+
+
+def _run_weight(entry: Dict[str, Any]) -> int:
+    """Fatigue points of a run: done runs by their real effort, planned ones by type."""
+    if entry.get("source") == "done" and entry.get("effort"):
+        return {"easy": 0, "moderate": 1, "hard": 2}[entry["effort"]]
+    return 2 if entry.get("hard") else 1
+
+
+def _wellness_points(w: Optional[Dict[str, Any]]) -> Tuple[int, List[str]]:
+    """Garmin Training Readiness / recovery time -> extra fatigue points + notes."""
+    if not w:
+        return 0, []
+    pts, notes = 0, []
+    score = w.get("readiness_score")
+    if score is not None:
+        if score < 25:
+            pts += 2
+            notes.append(f"Garmin Training Readiness {score} (poor)")
+        elif score < 50:
+            pts += 1
+            notes.append(f"Garmin Training Readiness {score} (low)")
+    rec = w.get("recovery_hours")
+    if rec is not None and rec >= 36:
+        pts += 1
+        notes.append(f"{rec} h of recovery time left")
+    sleep = w.get("sleep_score")
+    if sleep is not None and sleep < 50 and not pts:
+        notes.append(f"short/poor sleep (score {sleep})")
+    return pts, notes
 
 
 def _level(score: int) -> Dict[str, str]:
@@ -99,19 +140,30 @@ def _level(score: int) -> Dict[str, str]:
     return {"level": code, "label": label}
 
 
-def load_score(runs: Dict[date, Dict[str, Any]], day: date, split: Optional[str]) -> Dict[str, Any]:
-    """Running fatigue for a gym split on `day` (0 = fresh). Only legs/glutes are affected."""
+def load_score(
+    runs: Dict[date, Dict[str, Any]], day: date, split: Optional[str], wellness: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
+    """
+    Running fatigue for a gym split on `day` (0 = fresh). Only legs/glutes are affected.
+    Done runs count by how hard they really were for the runner; `wellness` (Garmin
+    Training Readiness of that day) adds points when recovery is poor.
+    """
     notes: List[str] = []
     score = 0
     before, same, after = runs.get(day - timedelta(days=1)), runs.get(day), runs.get(day + timedelta(days=1))
     race_soon = any((runs.get(day + timedelta(days=i)) or {}).get("kind") == "race" for i in (1, 2))
     if split in LOWER_BODY_SPLITS:
-        if before:
-            score += 2 if before["hard"] else 1
-            notes.append(f"{before['label']} yesterday")
-        if same:
-            score += 2 if same["hard"] else 1
-            notes.append(f"{same['label']} the same day")
+        for entry, when in ((before, "yesterday"), (same, "the same day")):
+            if not entry:
+                continue
+            pts = _run_weight(entry)
+            score += pts
+            how = f" ({entry['effort_label'].lower()})" if entry.get("effort_label") else ""
+            if pts or entry.get("source") == "planned":
+                notes.append(f"{entry['label']} {when}{how}")
+        w_pts, w_notes = _wellness_points(wellness)
+        score += w_pts
+        notes.extend(w_notes)
         if after and after["hard"]:
             score += 1
             notes.append(f"{after['label']} tomorrow")
@@ -278,3 +330,26 @@ def replace_planned_runs(db: Session, start: date, end: date, runs: List[Dict[st
     for d, r in wanted.items():
         db.add(PlannedRun(run_date=d, kind=r["kind"], note=(r.get("note") or None)))
     db.flush()
+
+
+def planned_sessions_by_day(db: Session, start: date, end: date, today: Optional[date] = None) -> Dict[str, Dict[str, Any]]:
+    """Pasted sessions still to run (today included), for the main calendar."""
+    import json as _json
+
+    today = today or date.today()
+    out: Dict[str, Dict[str, Any]] = {}
+    rows = db.query(PlannedRun).filter(PlannedRun.run_date >= max(start, today), PlannedRun.run_date <= end).all()
+    for r in rows:
+        if not r.workout_json:
+            continue
+        s = _json.loads(r.workout_json)
+        out[r.run_date.isoformat()] = {
+            "title": r.title or s.get("title"),
+            "kind": r.kind,
+            "label": RUN_KINDS.get(r.kind, RUN_KINDS["easy"])["label"],
+            "emoji": RUN_KINDS.get(r.kind, RUN_KINDS["easy"])["emoji"],
+            "distance_km": s.get("distance_km") or None,
+            "estimated_minutes": s.get("estimated_minutes") or None,
+            "sent": r.sent_at is not None and r.garmin_workout_id is not None,
+        }
+    return out

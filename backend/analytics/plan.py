@@ -139,7 +139,10 @@ def get_today_plan(db: Session, today: Optional[date] = None, split: Optional[st
 def _build_split_plan(db: Session, split: str, today: date, monday: date, runs: Dict[date, Dict[str, Any]]) -> Dict[str, Any]:
     meta = SPLIT_BY_KEY[split]
     start_of_today = datetime.combine(today, datetime.min.time())
-    load = load_score(runs, today, split)
+    from ..garmin.wellness import latest_wellness, wellness_dict
+
+    wellness = wellness_dict(latest_wellness(db, today))
+    load = load_score(runs, today, split, wellness)  # only short notes reach the (public) API
 
     # Last 3 sessions of this split before today (most recent first)
     sessions = (

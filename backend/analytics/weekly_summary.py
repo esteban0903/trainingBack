@@ -142,6 +142,14 @@ def get_weekly_calendar(
     prev_week = (week_monday - timedelta(days=7)).isoformat()
     next_week = (week_monday + timedelta(days=7)).isoformat()
 
+    # sessions pasted in Run plan that are still to run
+    from .run_plan import planned_sessions_by_day
+
+    for day_str, planned in planned_sessions_by_day(db, week_monday, week_sunday).items():
+        day = days_map.get(day_str)
+        if day is not None and not any(a.get("type") == "RUNNING" for a in day["activities"]):
+            day["planned_run"] = planned
+
     return {
         "week_label": f"{week_monday.strftime('%b %d')} - {week_sunday.strftime('%b %d, %Y')}",
         "week_start": week_monday.isoformat(),
