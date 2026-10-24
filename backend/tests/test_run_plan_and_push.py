@@ -35,6 +35,8 @@ def test_weight_increments():
     assert weight_increment("LEG_PRESS") == 10
     assert weight_increment("GLUTE_BRIDGE") == 10
     assert weight_increment("MILITARY_PRESS") == 10
+    assert weight_increment("BARBELL_SIFF_SQUAT") == 10  # barbell back squat: 5 lb per side
+    assert weight_increment("BARBELL_DEADLIFT") == 10
     assert weight_increment("PEC_DECK") == 5
     assert weight_increment("INCLINE_DUMBBELL_BENCH_PRESS") == 5
 

@@ -11,6 +11,8 @@ DEFAULT_INCREMENT_LB = 5.0
 
 TEN_LB_EXERCISES = {
     "BARBELL_BENCH_PRESS",   # chest: bench press
+    "BARBELL_SIFF_SQUAT",    # legs: barbell back squat (5 lb per side)
+    "BARBELL_DEADLIFT",      # back/legs: barbell deadlift (5 lb per side)
     "SINGLE_ARM_CABLE_ROW",  # back
     "LEG_PRESS",             # legs
     "GLUTE_BRIDGE",          # glutes: hip thrust
