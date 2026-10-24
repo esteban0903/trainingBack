@@ -216,6 +216,7 @@ def trigger_sync(payload: SyncRequest = SyncRequest(), db: Session = Depends(get
         raise HTTPException(status_code=500, detail=str(e))
     res["exercise_media"] = _fill_media_safely(db)
     res["wellness"] = _sync_wellness_safely(db)
+    res["metrics_backfill"] = _backfill_once_safely(db)
     return res
 
 
@@ -956,7 +957,10 @@ def backfill_garmin_metrics(
     """
     if garmin_service.mock_mode:
         raise HTTPException(status_code=400, detail="Not available in mock mode")
-    client = garmin_service._get_client()
+    return _backfill_metrics(db, garmin_service._get_client(), limit, wellness_days)
+
+
+def _backfill_metrics(db: Session, client, limit: int = 600, wellness_days: int = 14) -> Dict[str, Any]:
     raw = client.get_activities(0, limit) or []
     by_id = {a.garmin_activity_id: a for a in db.query(Activity).all()}
     updated = 0
@@ -967,6 +971,26 @@ def backfill_garmin_metrics(
     db.commit()
     wellness = sync_wellness(db, client, local_today(), days=wellness_days) if wellness_days else {}
     return {"activities_checked": len(raw), "activities_updated": updated, "wellness_days": len(wellness)}
+
+
+BACKFILL_META_KEY = "garmin_metrics_backfill_v1"
+
+
+def _backfill_once_safely(db: Session) -> Dict[str, Any]:
+    """The first sync after this feature fills Garmin metrics of all old activities (once)."""
+    from ..database.migrations import _get_meta, _set_meta
+
+    if garmin_service.mock_mode or _get_meta(db, BACKFILL_META_KEY) == "1":
+        return {"status": "SKIPPED"}
+    try:
+        out = _backfill_metrics(db, garmin_service._get_client(), limit=600, wellness_days=7)
+        _set_meta(db, BACKFILL_META_KEY, "1")
+        db.commit()
+        return {"status": "OK", **out}
+    except Exception as e:
+        db.rollback()
+        logger.warning(f"metrics backfill failed (will retry next sync): {e}")
+        return {"status": "FAILED", "message": str(e)}
 
 
 @router.post("/maintenance/rebuild-history")

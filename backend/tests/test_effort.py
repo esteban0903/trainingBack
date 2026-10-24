@@ -279,3 +279,32 @@ def test_weekly_running_load_ratio(db):
     from backend.analytics.run_plan import _weekly_load_points
 
     assert _weekly_load_points({"ratio": 1.7})[0] == 1 and _weekly_load_points({"ratio": 1.1})[0] == 0
+
+
+def test_first_run_after_a_break_is_flagged(db):
+    # last history run is mid-October 2026 at the latest; jump ~2 months
+    a = run(db, datetime(2026, 12, 20, 6, 30), 4.0, 400, 160, 178)
+    res = analyze_activity(db, a)
+    assert res["comeback"] is True and "weeks without running" in res["reasons"][0]
+    b = run(db, datetime(2026, 12, 23, 6, 30), 4.0, 400, 160, 178)
+    assert analyze_activity(db, b)["comeback"] is False
+
+
+def test_sync_backfills_old_metrics_once(db, monkeypatch):
+    from backend.api import router as r
+
+    a = run(db, datetime(2026, 10, 21, 6, 30), 7.0, 345, 146, 168)
+
+    class Client(FakeWellnessClient):
+        calls = 0
+
+        def get_activities(self, start, limit):
+            Client.calls += 1
+            return [{"activityId": a.garmin_activity_id, "aerobicTrainingEffect": 2.4, "activityTrainingLoad": 70}]
+
+    monkeypatch.setattr(r.garmin_service, "mock_mode", False, raising=False)
+    monkeypatch.setattr(r.garmin_service, "_get_client", lambda: Client())
+    first = r._backfill_once_safely(db)
+    assert first["status"] == "OK" and first["activities_updated"] == 1
+    assert a.aerobic_te == 2.4 and a.training_load == 70
+    assert r._backfill_once_safely(db)["status"] == "SKIPPED" and Client.calls == 1

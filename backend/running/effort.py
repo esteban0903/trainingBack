@@ -317,6 +317,14 @@ def analyze(a: Activity, hist: History, planned: Optional[Dict[str, Any]] = None
             reasons.append(f"Pace {_fmt_pace(pace)}/km, easier than your usual {_fmt_pace(usual_pace)} for this distance.")
             easy_votes += 1
 
+    # --- coming back after a break (injury, holidays): the comparison is with the level before it
+    last_before = max((h.start_time_local for h in hist.runs if h.start_time_local < a.start_time_local), default=None)
+    gap_days = (a.start_time_local - last_before).days if last_before else None
+    comeback = gap_days is not None and gap_days >= 28
+    if comeback:
+        reasons.insert(0, f"First run after {gap_days // 7} weeks without running: compared with your level before the break, "
+                          "so feeling it harder is normal. Legs get extra care in the gym.")
+
     # --- what kind of run it was
     fast_laps = _laps_alternate(r)
     t = (a.activity_name or "").lower()
@@ -353,8 +361,12 @@ def analyze(a: Activity, hist: History, planned: Optional[Dict[str, Any]] = None
         "hard": "Hard for you: expect tired legs. The next leg/glute day is held or goes lighter.",
     }[effort]
 
+    perf = performance(a, hist, run_type)
+    if comeback and perf["level"] == "below":
+        perf["notes"].append("Normal after a break: it comes back in a few weeks of easy running.")
     return {
-        "performance": performance(a, hist, run_type),
+        "comeback": comeback,
+        "performance": perf,
         "activity_id": a.id,
         "date": a.start_time_local.date().isoformat(),
         "type": run_type,
