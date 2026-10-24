@@ -24,7 +24,7 @@ PINNED: Dict[str, Tuple[str, str]] = {
     "dumbbell hammer curl": ("exercisedb", "2NpxjC1"),
     "dumbbell lateral raise": ("exercisedb", "DsgkuIt"),
     "face pull": ("exercisedb", "ZfyAGhK"),                  # cable standing rear delt row (with rope)
-    "glute bridge": ("freedb", "Barbell_Hip_Thrust"),        # logged in Garmin as Glute Bridge, it's a hip thrust
+    "glute bridge": ("exercisedb", "qKBpF7I"),               # it's a hip thrust: closest GIF in the same style
     "glute kickback": ("exercisedb", "Kpajagk"),             # cable standing hip extension ("cable kickback" is triceps!)
     "hip abduction": ("exercisedb", "CHpahtl"),
     "hip adduction": ("exercisedb", "oHsrypV"),
@@ -36,7 +36,7 @@ PINNED: Dict[str, Tuple[str, str]] = {
     "leg press": ("exercisedb", "10Z2DXU"),                  # sled 45 leg press
     "military press": ("exercisedb", "Kyd9Rz5"),             # barbell standing military press
     "pec deck": ("exercisedb", "v3xmPAR"),                   # machine seated fly
-    "plank": ("freedb", "Plank"),                            # ExerciseDB has no plain plank
+    "plank": ("exercisedb", "VBAWRPG"),                      # weighted front plank (no plain plank; same style as the rest)
     "pull up": ("exercisedb", "lBDjFxJ"),
     "reverse grip pulldown": ("exercisedb", "ecpY0rH"),     # (AwAIlSo is the same, but its GIF is 404)
     "reverse pec deck": ("exercisedb", "myfUsKf"),           # machine seated reverse fly
@@ -51,7 +51,7 @@ PINNED: Dict[str, Tuple[str, str]] = {
     "weighted leg extensions": ("exercisedb", "my33uHU"),    # machine leg extension
     # the same exercises under their corrected names (rules.CANONICAL)
     "barbell back squat": ("exercisedb", "qXTaZnJ"),
-    "barbell hip thrust": ("freedb", "Barbell_Hip_Thrust"),
+    "barbell hip thrust": ("exercisedb", "qKBpF7I"),
     "dumbbell side lunge": ("exercisedb", "GWoKnIm"),
     "dumbbell lunge": ("exercisedb", "RRWFUcw"),
     "dumbbell step up": ("exercisedb", "aXtJhlg"),

@@ -157,6 +157,11 @@ def test_matcher_rejects_wrong_movements():
     assert matching.score("Incline Dumbbell Bench Press", "dumbbell bench press", "dumbbell") < service.MIN_SCORE
 
 
+def test_no_pin_uses_a_different_drawing_style():
+    # the user wants every demo in ExerciseDB's style when ExerciseDB has something usable
+    assert all(src == "exercisedb" for src, _ in matching.PINNED.values())
+
+
 def test_every_pin_points_to_a_known_entry():
     known = {("exercisedb", r["exerciseId"]) for r in EXDB} | {("freedb", r["id"]) for r in FREEDB}
     missing = [k for k, v in matching.PINNED.items() if v not in known]
@@ -180,7 +185,7 @@ def test_catalog_loads_in_resumable_steps(db, net):
 
 # ------------------------------------------------------------------ fill + storage
 def test_fill_stores_gifs_and_photo_animations(db, net):
-    for name in ["Smith Machine Bench Press", "Plank", "Face Pull", "Triceps Pressdown",
+    for name in ["Smith Machine Bench Press", "Butterfly", "Face Pull", "Triceps Pressdown",
                  "Seated Tibialis Raise machine", "Lateral Lunge With Kettlebell Twist"]:
         _ex(db, name)
     out = service.fill_missing_media(db, max_items=20, time_budget_s=60)
@@ -192,9 +197,9 @@ def test_fill_stores_gifs_and_photo_animations(db, net):
     assert smith.source == "exercisedb" and smith.data == GIF and smith.content_type == "image/gif"
     assert json.loads(smith.instructions)[0].startswith("Step:1")
 
-    plank = rows["Plank"]  # pinned to free-exercise-db: 2 photos -> animated SVG
-    assert plank.source == "freedb" and plank.content_type == "image/svg+xml"
-    svg = plank.data.decode()
+    photos = rows["Butterfly"]  # only in free-exercise-db: 2 photos -> animated SVG
+    assert photos.source == "freedb" and photos.content_type == "image/svg+xml"
+    svg = photos.data.decode()
     assert svg.count("<image") == 2 and "@keyframes" in svg and 'viewBox="0 0 850 567"' in svg
     assert base64.b64encode(JPEG).decode() in svg
 
@@ -215,8 +220,8 @@ def test_freedb_fallback_when_exercisedb_has_nothing_close(db, net):
 
 
 def test_nothing_is_guessed_while_catalog_is_incomplete(db, net):
-    net.fail_after = 0  # ExerciseDB down from the start
-    pinned = _ex(db, "Plank")                 # pinned to freedb, which loads fine
+    net.fail_after = 2  # ExerciseDB dies after 2 pages: only the first 50 rows are loaded
+    pinned = _ex(db, "Barbell Bench Press")   # pinned, and its row is in the first page
     unpinned = _ex(db, "Cable Lateral Raise Variation")
     out = service.fill_missing_media(db, max_items=10, time_budget_s=60)
     assert not out["catalog"]["ready"] and out["more"]
