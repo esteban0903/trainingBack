@@ -101,10 +101,11 @@ SPECIAL_EQUIPMENT = {"band", "kettlebell", "ball", "bosu", "suspension", "trap",
 FREE_EXTRA = {"machine", "bodyweight"}
 # positions / descriptors / muscle names that don't change the movement much
 SOFT = {"seated", "standing", "lying", "grip", "bar", "45", "degrees", "high", "low", "pulley",
-        "biceps", "triceps", "lat", "vbar", "attachment"}
+        "biceps", "triceps", "lat", "vbar", "attachment", "bent", "over"}
 # variants that DO change the exercise: must agree in both directions
 VARIANTS = {"incline", "decline", "reverse", "single", "alternate", "alternating", "close", "wide",
-            "narrow", "kneeling", "twist", "twisting", "jump", "behind", "neck", "rear", "front", "side", "hammer"}
+            "narrow", "kneeling", "twist", "twisting", "jump", "behind", "neck", "rear", "front", "side", "hammer",
+            "upright"}
 KEEP_S = {"biceps", "triceps", "press", "abs", "cross", "across", "glutes", "lats", "delts", "obliques"}
 
 

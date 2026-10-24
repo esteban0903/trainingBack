@@ -137,3 +137,5 @@ xmM75XG|weighted overhead crunch (on stability ball)|weighted/stability ball|abd
 rUXfn3R|Machine Back Extension|leverage machine|erector spinae
 Ser9eQp|Machine Triceps Extension|leverage machine|triceps
 Ul5OFSV|Band Leg Extension|resistance band|quadriceps
+eZyBC3j|barbell bent over row|barbell|upper back
+1oE78pm|barbell upright row|barbell|deltoids

@@ -138,6 +138,8 @@ def _ex(db, display_name):
     ("Standing Dumbbell Biceps Curl", "dumbbell standing biceps curl"),
     ("Hip Adduction", "Machine Seated Hip Adduction"),
     ("Pull Up", "pull-up"),
+    ("Barbell Row", "barbell bent over row"),                    # not "barbell upright row" (shoulders)
+    ("Barbell Bent Over Row", "barbell bent over row"),
 ])
 def test_auto_match_on_real_catalog_rows(ours, expected):
     rows = [(r["exerciseId"], r["name"], "/".join(r["equipments"])) for r in EXDB]
