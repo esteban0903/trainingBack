@@ -264,6 +264,7 @@ def trigger_sync_get(
         raise HTTPException(status_code=500, detail=str(e))
     res["exercise_media"] = _fill_media_safely(db)
     res["wellness"] = _sync_wellness_safely(db)
+    res["metrics_backfill"] = _backfill_once_safely(db)
     if os.getenv("GARMIN_AUTO_PUSH", "true").lower() in ("true", "1", "yes") and not garmin_service.mock_mode:
         try:
             res["workout_push"] = push_session(db, garmin_service._get_client(), local_today() + timedelta(days=1))
