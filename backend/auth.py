@@ -25,7 +25,7 @@ from fastapi.responses import JSONResponse
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 # GET endpoints with side effects (they talk to Garmin or start a sync)
 PROTECTED_GET = {"/sync", "/sync/cron", "/garmin/workouts/exercise-fixes"}
-READ_ONLY_MESSAGE = "Read-only: sign in as the owner (Settings → Owner access) to make changes."
+READ_ONLY_MESSAGE = "Read-only: only the owner's linked devices can make changes."
 
 
 def admin_token() -> Optional[str]:
