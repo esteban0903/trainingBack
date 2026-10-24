@@ -19,12 +19,12 @@ PINNED: Dict[str, Tuple[str, str]] = {
     "barbell bench press": ("exercisedb", "EIeI8Vf"),
     "barbell biceps curl": ("exercisedb", "25GPyDY"),        # barbell curl
     "body weight dip": ("exercisedb", "9WTm7dq"),            # chest dip (parallel bars)
-    "cable lateral raise": ("exercisedb", "goJ6ezq"),
+    "cable lateral raise": ("exercisedb", "wEulIzp"),        # single-arm cable lateral raise (what Esteban does)
     "cable overhead triceps extension": ("exercisedb", "2IxROQ1"),  # rope attachment
     "dumbbell hammer curl": ("exercisedb", "2NpxjC1"),
     "dumbbell lateral raise": ("exercisedb", "DsgkuIt"),
     "face pull": ("exercisedb", "ZfyAGhK"),                  # cable standing rear delt row (with rope)
-    "glute bridge": ("exercisedb", "qKBpF7I"),               # barbell glute bridge
+    "glute bridge": ("freedb", "Barbell_Hip_Thrust"),        # logged in Garmin as Glute Bridge, it's a hip thrust
     "glute kickback": ("exercisedb", "Kpajagk"),             # cable standing hip extension ("cable kickback" is triceps!)
     "hip abduction": ("exercisedb", "CHpahtl"),
     "hip adduction": ("exercisedb", "oHsrypV"),
@@ -41,7 +41,7 @@ PINNED: Dict[str, Tuple[str, str]] = {
     "reverse grip pulldown": ("exercisedb", "ecpY0rH"),     # (AwAIlSo is the same, but its GIF is 404)
     "reverse pec deck": ("exercisedb", "myfUsKf"),           # machine seated reverse fly
     "seated calf extension": ("exercisedb", "bOOdeyc"),      # machine seated calf raise
-    "single arm cable row": ("exercisedb", "vpp9Ku2"),
+    "single arm cable row": ("exercisedb", "OIFMAp1"),       # Hammer Strength single-arm high row
     "single leg press": ("exercisedb", "WWD6FzI"),          # (4H86mXM: dead GIF)
     "smith machine bench press": ("exercisedb", "trqKQv2"),
     "standing dumbbell biceps curl": ("exercisedb", "3s4NnTh"),
@@ -49,6 +49,11 @@ PINNED: Dict[str, Tuple[str, str]] = {
     "v grip cable row": ("exercisedb", "fUBheHs"),           # cable seated row (A3P4O0R: dead GIF)
     "weighted crunch": ("exercisedb", "s8nrDXF"),
     "weighted leg extensions": ("exercisedb", "my33uHU"),    # machine leg extension
+    # Garmin names Esteban uses for other exercises (no better name in Garmin):
+    "barbell siff squat": ("exercisedb", "qXTaZnJ"),         # barbell back squat
+    "goblet squat": ("exercisedb", "GWoKnIm"),               # lateral / cossack squat holding a weight
+    "dumbbell split squat": ("exercisedb", "RRWFUcw"),       # dumbbell lunge
+    "step climb": ("exercisedb", "aXtJhlg"),                 # dumbbell step-up
     # "seated tibialis raise machine": nothing close in either catalog -> keeps our own picture
 }
 

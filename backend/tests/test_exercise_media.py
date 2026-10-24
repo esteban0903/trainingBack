@@ -56,6 +56,9 @@ FREEDB = [
     {"id": "Glute_Kickback", "name": "Glute Kickback", "equipment": "body only", "primaryMuscles": ["glutes"],
      "secondaryMuscles": ["hamstrings"], "instructions": ["Kick back."],
      "images": ["Glute_Kickback/0.jpg", "Glute_Kickback/1.jpg"]},
+    {"id": "Barbell_Hip_Thrust", "name": "Barbell Hip Thrust", "equipment": "barbell", "primaryMuscles": ["glutes"],
+     "secondaryMuscles": ["hamstrings"], "instructions": ["Thrust."],
+     "images": ["Barbell_Hip_Thrust/0.jpg", "Barbell_Hip_Thrust/1.jpg"]},
     {"id": "Butterfly", "name": "Butterfly", "equipment": "machine", "primaryMuscles": ["chest"],
      "secondaryMuscles": [], "instructions": ["Squeeze."], "images": ["Butterfly/0.jpg", "Butterfly/1.jpg"]},
 ]

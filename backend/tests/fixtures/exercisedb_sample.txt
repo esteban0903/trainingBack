@@ -139,3 +139,9 @@ Ser9eQp|Machine Triceps Extension|leverage machine|triceps
 Ul5OFSV|Band Leg Extension|resistance band|quadriceps
 eZyBC3j|barbell bent over row|barbell|upper back
 1oE78pm|barbell upright row|barbell|deltoids
+qXTaZnJ|barbell full squat|barbell|glutes
+OIFMAp1|Machine Single-Arm Lateral High Row|leverage machine|upper back
+GWoKnIm|Weighted Cossack Squats|weighted|glutes
+RRWFUcw|dumbbell lunge|dumbbell|glutes
+aXtJhlg|dumbbell step-up|dumbbell|glutes
+wEulIzp|Cable Single-Arm Lateral Raise|cable|deltoids
