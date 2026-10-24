@@ -36,7 +36,9 @@ PAGE_SIZE = 25  # ExerciseDB caps limit at 25
 
 
 class ProviderError(Exception):
-    pass
+    def __init__(self, message: str, status: Optional[int] = None):
+        super().__init__(message)
+        self.status = status
 
 
 def _get(url: str, binary: bool = False, retries: int = 1) -> Any:
@@ -57,7 +59,7 @@ def _get(url: str, binary: bool = False, retries: int = 1) -> Any:
                 # Cloudflare error pages come back as HTML with status 200 sometimes
                 raise ProviderError(f"not JSON from {urllib.parse.urlparse(url).netloc}: {body[:80]!r}")
         except urllib.error.HTTPError as e:
-            last = ProviderError(f"HTTP {e.code} from {urllib.parse.urlparse(url).netloc}")
+            last = ProviderError(f"HTTP {e.code} from {urllib.parse.urlparse(url).netloc}", status=e.code)
             if e.code in (429, 502, 503, 504) and attempt < retries:
                 time.sleep(3)
                 continue
@@ -167,7 +169,7 @@ def _sniff(data: bytes) -> str:
         return "image/png"
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
-    raise ProviderError("downloaded file is not an image")
+    raise ProviderError("downloaded file is not an image", status=415)
 
 
 def jpeg_size(data: bytes) -> Optional[Tuple[int, int]]:

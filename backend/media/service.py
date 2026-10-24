@@ -74,6 +74,8 @@ def _upsert(db: Session, rows: List[Dict[str, Any]]) -> int:
             c = MediaCatalog(source=src, external_id=r["external_id"])
             db.add(c)
             existing[r["external_id"]] = c
+        elif c.media_url is None and _details(c).get("broken"):
+            continue  # its media is known to be dead: keep it out of the matching
         c.name = r["name"][:200]
         c.equipment = (r.get("equipment") or "")[:200]
         c.target = (r.get("target") or "")[:200]
@@ -141,7 +143,7 @@ def _catalog_rows(db: Session) -> Dict[str, List[Tuple[str, str, str]]]:
     out: Dict[str, List[Tuple[str, str, str]]] = {s: [] for s in SOURCES}
     for src, ext, name, equip in db.query(
         MediaCatalog.source, MediaCatalog.external_id, MediaCatalog.name, MediaCatalog.equipment
-    ).all():
+    ).filter(MediaCatalog.media_url.isnot(None)).all():  # broken entries (dead GIF) are skipped
         out.setdefault(src, []).append((ext, name, equip or ""))
     _catalog_cache.update(at=time.monotonic(), rows=out)
     return out
@@ -156,29 +158,54 @@ def _catalog_entry(db: Session, source: str, external_id: str) -> Optional[Media
 
 
 # ------------------------------------------------------------------ matching
-def find_best(db: Session, display_name: str) -> Tuple[Optional[MediaCatalog], float, str]:
-    """Returns (catalog entry or None, score, how) where how = pinned | auto | none."""
+def find_candidates(db: Session, display_name: str) -> Tuple[List[Tuple[MediaCatalog, float, str]], float]:
+    """
+    Ordered list of good matches [(entry, score, how)] (how = pinned | auto) and the best score seen.
+    Several are returned because some catalog GIFs are dead (404): the next one is tried then.
+    """
+    out: List[Tuple[MediaCatalog, float, str]] = []
     pin = pinned_for(display_name)
     if pin:
         entry = _catalog_entry(db, *pin)
-        if entry is not None:
-            return entry, 1.0, "pinned"
+        if entry is not None and entry.media_url:
+            out.append((entry, 1.0, "pinned"))
 
     rows = _catalog_rows(db)
-    best_e = (rank(display_name, rows.get("exercisedb", []), 1) or [None])[0]
-    best_f = (rank(display_name, rows.get("freedb", []), 1) or [None])[0]
-    se = best_e[0] if best_e else 0.0
-    sf = best_f[0] if best_f else 0.0
+    ranked: List[Tuple[float, str, str, float]] = []  # (sort key, source, id, score)
+    best = 0.0
+    for src, n in (("exercisedb", 4), ("freedb", 2)):
+        for sc, row in rank(display_name, rows.get(src, []), n):
+            best = max(best, sc)
+            if sc >= MIN_SCORE:
+                # ExerciseDB is animated: it wins unless free-exercise-db is clearly better
+                ranked.append((sc + (GIF_PREFERENCE if src == "exercisedb" else 0.0), src, row[0], sc))
+    ranked.sort(key=lambda x: -x[0])
+    seen = {(e.source, e.external_id) for e, _, _ in out}
+    for _, src, ext, sc in ranked:
+        if (src, ext) in seen:
+            continue
+        entry = _catalog_entry(db, src, ext)
+        if entry is not None:
+            out.append((entry, sc, "auto"))
+            seen.add((src, ext))
+    return out, (1.0 if out and out[0][2] == "pinned" else best)
 
-    choice: Optional[Tuple[str, str, float]] = None
-    if se >= MIN_SCORE and se >= sf - GIF_PREFERENCE:
-        choice = ("exercisedb", best_e[1][0], se)
-    elif sf >= MIN_SCORE:
-        choice = ("freedb", best_f[1][0], sf)
-    if choice is None:
-        return None, max(se, sf), "none"
-    entry = _catalog_entry(db, choice[0], choice[1])
-    return entry, choice[2], "auto"
+
+def find_best(db: Session, display_name: str) -> Tuple[Optional[MediaCatalog], float, str]:
+    """Returns (catalog entry or None, score, how) where how = pinned | auto | none."""
+    cands, best = find_candidates(db, display_name)
+    if not cands:
+        return None, best, "none"
+    return cands[0]
+
+
+def _mark_broken(db: Session, entry: MediaCatalog, reason: str) -> None:
+    d = _details(entry)
+    d["broken"] = reason
+    entry.details_json = json.dumps(d)
+    entry.media_url = None
+    db.commit()
+    _invalidate_catalog_cache()
 
 
 def search_candidates(db: Session, query: str, limit: int = 12) -> List[Dict[str, Any]]:
@@ -194,7 +221,7 @@ def search_candidates(db: Session, query: str, limit: int = 12) -> List[Dict[str
     out: List[Dict[str, Any]] = []
     for _, src, ext in scored[:limit]:
         e = _catalog_entry(db, src, ext)
-        if e is None:
+        if e is None or not e.media_url:
             continue
         d = _details(e)
         out.append({
@@ -264,22 +291,31 @@ def ensure_media(db: Session, exercise: Exercise, force: bool = False) -> Exerci
     if row.status == "OK" and not force:
         return row
     try:
-        entry, score, how = find_best(db, exercise.display_name)
-        if how != "pinned" and not catalog_status(db)["ready"]:
+        cands, best = find_candidates(db, exercise.display_name)
+        if not (cands and cands[0][2] == "pinned") and not catalog_status(db)["ready"]:
             # don't guess against a half-loaded catalog
             row.status = "PENDING"
             row.message = "Exercise catalog still loading"
             db.commit()
             return row
-        if entry is None:
+        stored = False
+        for entry, score, how in cands:
+            try:
+                _store(row, entry, score)
+            except providers.ProviderError as e:
+                if e.status in (403, 404, 410, 415):
+                    logger.info(f"Dead media for {entry.source}:{entry.external_id} ({e}), trying the next match")
+                    _mark_broken(db, entry, str(e))
+                    continue
+                raise
+            row.message = "Hand-picked match" if how == "pinned" else None
+            stored = True
+            break
+        if not stored:
             row.status = "NOT_FOUND"
-            row.match_score = score
-            row.message = f"No confident match (best score {score})"
+            row.match_score = best
+            row.message = f"No confident match (best score {best})"
             row.updated_at = datetime.utcnow()
-        else:
-            _store(row, entry, score)
-            if how == "pinned":
-                row.message = "Hand-picked match"
     except Exception as e:
         row.status = "ERROR"
         row.message = str(e)[:500]
@@ -301,7 +337,13 @@ def set_media_choice(db: Session, exercise: Exercise, external_id: str, source: 
     if entry is None:
         raise ValueError("Exercise not found in the catalog")
     row = _get_row(db, exercise)
-    _store(row, entry, None)
+    try:
+        _store(row, entry, None)
+    except providers.ProviderError as e:
+        if e.status in (403, 404, 410, 415):
+            _mark_broken(db, entry, str(e))
+            raise ValueError("That animation no longer exists at the source, pick another one")
+        raise
     row.locked = True
     row.message = "Chosen by you"
     db.commit()

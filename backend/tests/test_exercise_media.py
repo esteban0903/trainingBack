@@ -61,6 +61,10 @@ FREEDB = [
 ]
 
 
+# these really are 404 on static.exercisedb.dev (Oct 2026)
+DEAD_GIFS = {"A3P4O0R", "AwAIlSo", "4H86mXM"}
+
+
 class FakeNet:
     """Imitates both APIs, including ExerciseDB's 25-per-page cursor pagination."""
 
@@ -72,6 +76,8 @@ class FakeNet:
         self.calls.append(url)
         u = urlparse(url)
         if binary:
+            if any(d in url for d in DEAD_GIFS):
+                raise providers.ProviderError("HTTP 404 from static.exercisedb.dev", status=404)
             return (GIF, "image/gif") if url.endswith(".gif") else (JPEG, "image/jpeg")
         if u.netloc == "raw.githubusercontent.com":
             return FREEDB
@@ -236,3 +242,23 @@ def test_picker_search_uses_local_catalog(db, net):
 def test_jpeg_size_parser():
     assert providers.jpeg_size(JPEG) == (850, 567)
     assert providers.jpeg_size(b"not a jpeg") is None
+
+
+def test_dead_gif_falls_back_to_next_match_and_is_remembered(db, net):
+    ex = _ex(db, "Seated Cable Row")  # not pinned; two catalog entries, one with a dead GIF
+    service.refresh_catalog(db, deadline=float("inf"))
+    row = service.ensure_media(db, ex)
+    assert row.status == "OK" and row.external_id == "fUBheHs"
+    dead = db.query(MediaCatalog).filter_by(source="exercisedb", external_id="A3P4O0R").one()
+    assert dead.media_url is None and "404" in json.loads(dead.details_json)["broken"]
+    # a catalog refresh doesn't resurrect it, and the picker hides it
+    service.refresh_catalog(db, deadline=float("inf"), reset=True)
+    assert db.query(MediaCatalog).filter_by(external_id="A3P4O0R").one().media_url is None
+    assert all(c["external_id"] != "A3P4O0R" for c in service.search_candidates(db, "cable seated row"))
+
+
+def test_choosing_a_dead_gif_gives_a_clear_error(db, net):
+    ex = _ex(db, "Leg Press")
+    service.refresh_catalog(db, deadline=float("inf"))
+    with pytest.raises(ValueError, match="no longer exists"):
+        service.set_media_choice(db, ex, "4H86mXM", "exercisedb")

@@ -1,5 +1,6 @@
 # Real ExerciseDB V1 rows (oss.exercisedb.dev, Oct 2026): the top candidates for our
 # exercises, including the look-alikes the matcher must NOT pick. id|name|equipment|target
+# A3P4O0R, AwAIlSo and 4H86mXM really have dead GIFs (404) on static.exercisedb.dev.
 EIeI8Vf|barbell bench press|barbell|pectorals
 3TZduzM|barbell incline bench press|barbell|pectorals
 9Z23cLE|barbell incline bench press|barbell|pectorals
@@ -76,6 +77,7 @@ my33uHU|Machine Leg Extension|leverage machine|quadriceps
 ykHcWme|sled calf press on leg press|sled machine|calves
 p0OCXGb|sled 45° leg wide press|sled machine|glutes
 4H86mXM|Sled 45 Degrees Single-Leg Press|sled machine|glutes
+WWD6FzI|Sled 45 Degrees Single-Leg Press|sled machine|glutes
 9KU9TYF|Machine Horizontal Single-Leg Press|leverage machine|glutes
 7zdxRTl|smith leg press|smith machine|glutes
 kTbSH9h|barbell seated overhead press|barbell|deltoids
@@ -94,6 +96,7 @@ lBDjFxJ|pull-up|bodyweight|latissimus dorsi
 72BC5Za|Archer Pull-Up|bodyweight|latissimus dorsi
 HMzLjXx|weighted pull-up|weighted|latissimus dorsi
 AwAIlSo|Reverse-Grip Machine Lat Pulldown|leverage machine|latissimus dorsi
+ecpY0rH|Reverse-Grip Machine Lat Pulldown|leverage machine|latissimus dorsi
 ky8FLU8|Machine Reverse-Grip Lateral Pulldown|leverage machine|latissimus dorsi
 xBYcQHj|cable underhand pulldown|cable|latissimus dorsi
 0I5fUyn|band underhand pulldown|resistance band|latissimus dorsi
@@ -107,6 +110,7 @@ r29jP7S|dumbbell seated calf raise|dumbbell|calves
 Y4QlY8z|smith toe raise|smith machine|calves
 vpp9Ku2|Cable Seated Single-Arm Alternate Row|cable|upper back
 A3P4O0R|cable seated row|cable|upper back
+fUBheHs|cable seated row|cable|upper back
 EIsE3u8|Cable Single-Arm Bent Over Row|cable|upper back
 rZ80Gbp|Cable Seated Single-Arm Concentration Curl|cable|biceps
 trqKQv2|smith bench press|smith machine|pectorals

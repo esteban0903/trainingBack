@@ -38,15 +38,15 @@ PINNED: Dict[str, Tuple[str, str]] = {
     "pec deck": ("exercisedb", "v3xmPAR"),                   # machine seated fly
     "plank": ("freedb", "Plank"),                            # ExerciseDB has no plain plank
     "pull up": ("exercisedb", "lBDjFxJ"),
-    "reverse grip pulldown": ("exercisedb", "AwAIlSo"),
+    "reverse grip pulldown": ("exercisedb", "ecpY0rH"),     # (AwAIlSo is the same, but its GIF is 404)
     "reverse pec deck": ("exercisedb", "myfUsKf"),           # machine seated reverse fly
     "seated calf extension": ("exercisedb", "bOOdeyc"),      # machine seated calf raise
     "single arm cable row": ("exercisedb", "vpp9Ku2"),
-    "single leg press": ("exercisedb", "4H86mXM"),
+    "single leg press": ("exercisedb", "WWD6FzI"),          # (4H86mXM: dead GIF)
     "smith machine bench press": ("exercisedb", "trqKQv2"),
     "standing dumbbell biceps curl": ("exercisedb", "3s4NnTh"),
     "triceps pressdown": ("exercisedb", "3ZflifB"),          # cable pushdown
-    "v grip cable row": ("exercisedb", "A3P4O0R"),           # cable seated row
+    "v grip cable row": ("exercisedb", "fUBheHs"),           # cable seated row (A3P4O0R: dead GIF)
     "weighted crunch": ("exercisedb", "s8nrDXF"),
     "weighted leg extensions": ("exercisedb", "my33uHU"),    # machine leg extension
     # "seated tibialis raise machine": nothing close in either catalog -> keeps our own picture
