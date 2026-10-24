@@ -20,6 +20,7 @@ from sqlalchemy import (
     LargeBinary,
     String,
     Text,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -239,12 +240,15 @@ class GarminWorkoutPush(Base):
 
 
 class ExerciseMedia(Base):
-    """Animated GIF + info for an exercise, downloaded once from ExerciseDB and served by our API."""
+    """
+    Demo image for an exercise, downloaded ONCE and served by our API:
+    an ExerciseDB GIF, or a free-exercise-db photo pair stored as an animated SVG.
+    """
     __tablename__ = "exercise_media"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     exercise_id: Mapped[int] = mapped_column(Integer, ForeignKey("exercises.id", ondelete="CASCADE"), unique=True, index=True, nullable=False)
-    source: Mapped[str] = mapped_column(String(30), default="exercisedb", nullable=False)
+    source: Mapped[str] = mapped_column(String(30), default="exercisedb", nullable=False)  # exercisedb | freedb
     status: Mapped[str] = mapped_column(String(20), default="PENDING", nullable=False)  # OK, NOT_FOUND, ERROR
     external_id: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     external_name: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
@@ -259,3 +263,21 @@ class ExerciseMedia(Base):
     locked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)  # chosen by the user: never auto-replaced
     message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class MediaCatalog(Base):
+    """
+    Local copy of the external exercise catalogs (ExerciseDB ~1500, free-exercise-db ~870).
+    Matching new exercises runs against this table, so it costs no API calls.
+    """
+    __tablename__ = "media_catalog"
+    __table_args__ = (UniqueConstraint("source", "external_id", name="uq_media_catalog_source_ext"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    source: Mapped[str] = mapped_column(String(30), nullable=False, index=True)  # exercisedb | freedb
+    external_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    equipment: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    target: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    media_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)  # GIF, or first photo for freedb
+    details_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # muscles, equipment, steps

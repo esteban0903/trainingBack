@@ -49,15 +49,17 @@ from ..workouts.sets import (
     recompute_workout_aggregates,
 )
 from ..database.session import get_db
-from ..media.exercisedb import (
+from ..media.service import (
+    catalog_status,
     ensure_media,
     fill_missing_media,
     invalidate_versions,
     media_info,
     media_path,
     media_versions,
-    search as exercisedb_search,
-    set_media_by_external_id,
+    refresh_catalog,
+    search_candidates,
+    set_media_choice,
 )
 from ..garmin.service import garmin_service
 from ..garmin.workout_push import local_today, push_session, push_to_dict, restore_push
@@ -94,8 +96,8 @@ def resolve_image(ex_name: str, current_img: Optional[str] = None) -> Optional[s
 
 def exercise_image(db: Session, ex: Exercise) -> Optional[str]:
     """
-    Image priority: a custom URL set by the user > ExerciseDB GIF stored in our DB
-    > the old static picture in /pictures.
+    Image priority: a custom URL set by the user > demo stored in our DB
+    (ExerciseDB GIF / free-exercise-db photos) > the old static picture in /pictures.
     """
     meta = ex.metadata_info
     raw = meta.image_url if meta and meta.image_url else ex.image_url
@@ -187,7 +189,7 @@ def trigger_sync(payload: SyncRequest = SyncRequest(), db: Session = Depends(get
 def _fill_media_safely(db: Session) -> Dict[str, Any]:
     """New exercises get their ExerciseDB GIF right after the sync (never breaks the sync)."""
     try:
-        out = fill_missing_media(db, max_items=6, time_budget_s=15.0)
+        out = fill_missing_media(db, max_items=6, time_budget_s=8.0)
         invalidate_versions()
         return out
     except Exception as e:
@@ -750,9 +752,10 @@ def rebuild_history_endpoint(
     return {"status": "OK", **stats}
 
 
-# --- Exercise media (ExerciseDB GIFs stored in our DB) ---
+# --- Exercise media (ExerciseDB GIFs / free-exercise-db photos stored in our DB) ---
 class MediaChoiceRequest(BaseModel):
-    external_id: str = Field(..., min_length=1, max_length=50)
+    external_id: str = Field(..., min_length=1, max_length=100)
+    source: str = Field("exercisedb", pattern="^(exercisedb|freedb)$")
 
 
 @router.get("/exercises/{exercise_id}/media")
@@ -777,20 +780,12 @@ def get_media_candidates(
     ex = db.query(Exercise).filter(Exercise.id == exercise_id).first()
     if not ex:
         raise HTTPException(status_code=404, detail="Exercise not found")
-    try:
-        results = exercisedb_search(q or ex.display_name, limit=12)
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"ExerciseDB unavailable: {e}")
-    return [
-        {
-            "external_id": r["external_id"],
-            "name": r["name"],
-            "gif_url": r["gif_url"],
-            "target_muscles": r["target_muscles"],
-            "equipments": r["equipments"],
-        }
-        for r in results
-    ]
+    if not catalog_status(db)["ready"]:
+        raise HTTPException(
+            status_code=409,
+            detail="The exercise catalog is still loading. Tap 'Download missing animations' in Settings first.",
+        )
+    return search_candidates(db, q or ex.display_name, limit=12)
 
 
 @router.put("/exercises/{exercise_id}/media")
@@ -799,10 +794,10 @@ def choose_exercise_media(exercise_id: int, payload: MediaChoiceRequest, db: Ses
     if not ex:
         raise HTTPException(status_code=404, detail="Exercise not found")
     try:
-        row = set_media_by_external_id(db, ex, payload.external_id)
+        row = set_media_choice(db, ex, payload.external_id, payload.source)
     except Exception as e:
         db.rollback()
-        raise HTTPException(status_code=502, detail=f"Could not download from ExerciseDB: {e}")
+        raise HTTPException(status_code=502, detail=f"Could not download the animation: {e}")
     invalidate_versions()
     return {"image_url": media_path(ex.id, int(row.updated_at.timestamp())), "media": media_info(row)}
 
@@ -823,13 +818,23 @@ def refresh_exercise_media(exercise_id: int, db: Session = Depends(get_db)):
 
 @router.post("/media/fill")
 def fill_media_endpoint(
-    max_items: int = Query(8, ge=1, le=40),
+    max_items: int = Query(6, ge=1, le=40),
+    time_budget_s: float = Query(8.0, ge=2.0, le=50.0),
     db: Session = Depends(get_db),
 ):
-    """Fetch GIFs for exercises that don't have one yet. Call repeatedly until remaining == 0."""
-    out = fill_missing_media(db, max_items=max_items, time_budget_s=40.0)
-    invalidate_versions()
-    return out
+    """Loads the catalogs (first time) and fetches demos for exercises without one. Call again while `more` is true."""
+    return fill_missing_media(db, max_items=max_items, time_budget_s=time_budget_s)
+
+
+@router.post("/media/catalog/refresh")
+def refresh_catalog_endpoint(
+    reset: bool = Query(False, description="Start over (re-download both catalogs)"),
+    time_budget_s: float = Query(8.0, ge=2.0, le=50.0),
+    db: Session = Depends(get_db),
+):
+    import time as _time
+
+    return refresh_catalog(db, _time.monotonic() + time_budget_s, reset=reset)
 
 
 @router.get("/media/status")
@@ -842,8 +847,10 @@ def media_status(db: Session = Depends(get_db)):
             "exercise_id": ex.id,
             "name": ex.display_name,
             "status": r.status if r else "MISSING",
+            "source": r.source if r else None,
             "external_name": r.external_name if r else None,
             "match_score": r.match_score if r else None,
             "locked": r.locked if r else False,
+            "message": r.message if r else None,
         })
-    return out
+    return {"catalog": catalog_status(db), "exercises": out}

@@ -32,10 +32,14 @@ High-performance FastAPI backend for synchronizing, analyzing, and serving Garmi
 - **Automatic migrations**: new columns/tables are created on startup (`backend/database/migrations.py`), no manual SQL.
   `POST /api/maintenance/rebuild-history` re-applies naming + warm-up detection to all history.
 
-- **Exercise animations (ExerciseDB)**: each exercise's GIF, target muscles and steps are looked up in the free
-  ExerciseDB V1 API, downloaded **once** and stored in `exercise_media` (served by `GET /api/exercises/{id}/media`,
-  cached forever by the browser). New exercises are filled automatically after every sync; `POST /api/media/fill`
-  fills the rest in batches; a wrong match can be replaced from the exercise page (that choice is locked).
+- **Exercise animations (automatic)**: two free catalogs, no API keys: ExerciseDB V1 (~1500 exercises with GIFs)
+  and free-exercise-db (~870 with start/end photos, used when ExerciseDB has nothing close).
+  - The catalogs are copied once into `media_catalog` (resumable, a few requests per call; ExerciseDB rate-limits hard).
+  - Each exercise is matched locally (hand-checked pins in `backend/media/matching.py`, then a scorer that checks
+    movement words, equipment and variants), and its demo is downloaded **once** into `exercise_media`
+    (photo pairs become a small animated SVG). Served by `GET /api/exercises/{id}/media`, cached forever.
+  - New exercises are filled after every sync; `POST /api/media/fill` does the rest (call while `more` is true);
+    `GET /api/media/status` shows what matched. A wrong match can be replaced from the exercise page (locked).
 
 ## ⚙️ Environment Variables
 

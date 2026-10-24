@@ -1,0 +1,135 @@
+# Real ExerciseDB V1 rows (oss.exercisedb.dev, Oct 2026): the top candidates for our
+# exercises, including the look-alikes the matcher must NOT pick. id|name|equipment|target
+EIeI8Vf|barbell bench press|barbell|pectorals
+3TZduzM|barbell incline bench press|barbell|pectorals
+9Z23cLE|barbell incline bench press|barbell|pectorals
+GrO65fd|barbell decline bench press|barbell|pectorals
+GXoaSgn|barbell guillotine bench press|barbell|pectorals
+JsKq9so|barbell wide bench press|barbell|pectorals
+ZsiqXYa|barbell jm bench press|barbell|triceps
+J6Dx1Mu|barbell close-grip bench press|barbell|triceps
+25GPyDY|barbell curl|barbell|biceps
+6kSxYnw|barbell wrist curl|barbell|forearms
+IENzBdA|barbell drag curl|barbell|biceps
+qOgPVf6|barbell preacher curl|barbell|biceps
+xNrS20v|barbell reverse curl|barbell|biceps
+4LIG9xr|barbell reverse preacher curl|barbell|biceps
+aee2Fcj|barbell biceps curl (with arm blaster)|barbell|biceps
+9WTm7dq|chest dip|bodyweight|pectorals
+X6C6i5Y|triceps dip|bodyweight|triceps
+9ZGnq1w|triceps dip (between benches)|bodyweight|triceps
+D5yqP2p|Machine Overhand Triceps Dip|leverage machine|triceps
+J60bN17|assisted triceps dip (kneeling)|leverage machine|triceps
+goJ6ezq|cable lateral raise|cable|deltoids
+myJeTAe|Cable Single-Arm Lateral Raise|cable|deltoids
+x825CZm|cable seated rear lateral raise|cable|deltoids
+dRTfGZT|Machine Lateral Raise|leverage machine|deltoids
+DsgkuIt|dumbbell lateral raise|dumbbell|deltoids
+eXMFHww|landmine lateral raise|barbell|deltoids
+1xHyxys|Cable High Pulley Overhead Triceps Extension|cable|triceps
+2IxROQ1|cable overhead triceps extension (rope attachment)|cable|triceps
+NN8nSNT|Cable Rope High Pulley Overhead Triceps Extension|cable|triceps
+Gchi5Tr|cable alternate triceps extension|cable|triceps
+Hx1WC8I|cable incline triceps extension|cable|triceps
+5uFK1xr|barbell seated overhead triceps extension|barbell|triceps
+2NpxjC1|dumbbell hammer curl|dumbbell|biceps
+ByX0WxV|dumbbell incline hammer curl|dumbbell|biceps
+F1KxjBa|dumbbell preacher hammer curl|dumbbell|biceps
+IGtBdNT|dumbbell seated hammer curl|dumbbell|biceps
+hrrS0Ed|dumbbell seated lateral raise|dumbbell|deltoids
+v1qBec9|dumbbell rear lateral raise|dumbbell|deltoids
+n5cWCsI|Dumbbell Single-Arm Lateral Raise|dumbbell|deltoids
+wqNPGCg|cable rear delt row (with rope)|cable|deltoids
+ZfyAGhK|cable standing rear delt row (with rope)|cable|deltoids
+DgZQ11d|EZ-Bar Decline Close-Grip Face Press|EZ bar|triceps
+GibBPPg|glute bridge march|bodyweight|glutes
+qKBpF7I|barbell glute bridge|barbell|glutes
+u0cNiij|low glute bridge on floor|bodyweight|glutes
+aWedzZX|Glute Bridge Two-Leg On Bench|bodyweight|glutes
+Kpajagk|cable standing hip extension|cable|glutes
+HEJ6DIX|cable kickback|cable|triceps
+hBGWILP|cable hip adduction|cable|adductors
+OPqShYN|Machine Hip Extension|leverage machine|glutes
+CHpahtl|Machine Seated Hip Abduction|leverage machine|abductors
+7WaDzyL|side hip abduction|bodyweight|abductors
+0xDpB4L|Band Seated Hip Abduction|resistance band|abductors
+oHsrypV|Machine Seated Hip Adduction|leverage machine|adductors
+c8f5cSY|Side-Lying Hip Adduction|bodyweight|adductors
+B3Rxp6L|Dumbbell Incline Bench Press|dumbbell|pectorals
+SpYC0Kp|dumbbell bench press|dumbbell|pectorals
+8eqjhOl|dumbbell palms in incline bench press|dumbbell|triceps
+5v7KYld|smith incline bench press|smith machine|pectorals
+ESOd5Pl|dumbbell incline fly|dumbbell|pectorals
+yz9nUhF|dumbbell fly|dumbbell|pectorals
+Gw2HFvW|Dumbbell Incline Single-Arm Fly|dumbbell|pectorals
+HYe1ZqR|dumbbell incline fly on exercise ball|dumbbell/stability ball|pectorals
+drfGhTV|cable incline fly|cable|pectorals
+weoDEpH|Captains Chair Straight-Leg Raise|bodyweight|abdominals
+03lzqwk|assisted hanging knee raise|assisted|abdominals
+znP9SIh|hug knees to chest|bodyweight|glutes
+17lJ1kr|Machine Lying Leg Curl|leverage machine|hamstrings
+nnmCTLN|Machine Kneeling Leg Curl|leverage machine|hamstrings
+Zg3XY7P|Machine Seated Leg Curl|leverage machine|hamstrings
+b6hQYMb|Machine Preacher Curl|leverage machine|biceps
+my33uHU|Machine Leg Extension|leverage machine|quadriceps
+10Z2DXU|sled 45° leg press|sled machine|glutes
+ykHcWme|sled calf press on leg press|sled machine|calves
+p0OCXGb|sled 45° leg wide press|sled machine|glutes
+4H86mXM|Sled 45 Degrees Single-Leg Press|sled machine|glutes
+9KU9TYF|Machine Horizontal Single-Leg Press|leverage machine|glutes
+7zdxRTl|smith leg press|smith machine|glutes
+kTbSH9h|barbell seated overhead press|barbell|deltoids
+Kyd9Rz5|barbell standing wide military press|barbell|deltoids
+ngPpyRS|barbell seated behind head military press|barbell|deltoids
+wdRZISl|Barbell Standing Close-Grip Military Press|barbell|deltoids
+CggQhII|Machine Military Press|leverage machine|deltoids
+v3xmPAR|Machine Seated Fly|leverage machine|pectorals
+myfUsKf|Machine Seated Reverse Fly|leverage machine|deltoids
+xiHiJcA|Machine Seated Reverse Fly (Parallel Grip)|leverage machine|deltoids
+4U7iLb5|Machine Pullover|leverage machine|latissimus dorsi
+VBAWRPG|weighted front plank|weighted|abdominals
+CosupLu|front plank with twist|bodyweight|abdominals
+lBDjFxJ|pull-up|bodyweight|latissimus dorsi
+5ipN0iE|assisted pull-up|leverage machine|latissimus dorsi
+72BC5Za|Archer Pull-Up|bodyweight|latissimus dorsi
+HMzLjXx|weighted pull-up|weighted|latissimus dorsi
+AwAIlSo|Reverse-Grip Machine Lat Pulldown|leverage machine|latissimus dorsi
+ky8FLU8|Machine Reverse-Grip Lateral Pulldown|leverage machine|latissimus dorsi
+xBYcQHj|cable underhand pulldown|cable|latissimus dorsi
+0I5fUyn|band underhand pulldown|resistance band|latissimus dorsi
+8DiFDVA|dumbbell rear fly|dumbbell|deltoids
+EAs3xL9|dumbbell reverse fly|dumbbell|deltoids
+Krmb3cB|Machine Reverse Hyperextension|leverage machine|glutes
+bOOdeyc|Machine Seated Calf Raise|leverage machine|calves
+Ie9UGty|Machine Seated Calf Press|leverage machine|calves
+ipvgBnC|barbell seated calf raise|barbell|calves
+r29jP7S|dumbbell seated calf raise|dumbbell|calves
+Y4QlY8z|smith toe raise|smith machine|calves
+vpp9Ku2|Cable Seated Single-Arm Alternate Row|cable|upper back
+A3P4O0R|cable seated row|cable|upper back
+EIsE3u8|Cable Single-Arm Bent Over Row|cable|upper back
+rZ80Gbp|Cable Seated Single-Arm Concentration Curl|cable|biceps
+trqKQv2|smith bench press|smith machine|pectorals
+afv0ZAS|smith incline bench press|smith machine|pectorals
+ETZfAbZ|smith decline bench press|smith machine|pectorals
+C8Crfa4|smith close-grip bench press|smith machine|triceps
+zoOvPcx|Smith Wide-Grip Bench Press|smith machine|pectorals
+3s4NnTh|dumbbell standing biceps curl|dumbbell|biceps
+vKilzz3|dumbbell standing inner biceps curl|dumbbell|biceps
+NbVPDMW|dumbbell biceps curl|dumbbell|biceps
+7inpWch|dumbbell standing concentration curl|dumbbell|biceps
+BU15nH4|dumbbell alternate biceps curl|dumbbell|biceps
+3ZflifB|cable pushdown|cable|triceps
+9tvVVM9|cable triceps pushdown (v-bar)|cable|triceps
+qRZ5S1N|Cable Single-Arm Triceps Pushdown|cable|triceps
+1PK5Uo3|cable incline pushdown|cable|latissimus dorsi
+dU605di|cable pushdown (with rope attachment)|cable|triceps
+pwt0pnM|cable seated high row (v-bar)|cable|upper back
+4f8RXP8|cable standing row (v-bar)|cable|upper back
+hvV79Si|cable low seated row|cable|upper back
+s8nrDXF|weighted crunch|weighted|abdominals
+xmM75XG|weighted overhead crunch (on stability ball)|weighted/stability ball|abdominals
+1ZFqTDN|Bicycle Crunch|bodyweight|abdominals
+rUXfn3R|Machine Back Extension|leverage machine|erector spinae
+Ser9eQp|Machine Triceps Extension|leverage machine|triceps
+Ul5OFSV|Band Leg Extension|resistance band|quadriceps
