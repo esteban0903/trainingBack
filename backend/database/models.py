@@ -220,6 +220,13 @@ class PlannedRun(Base):
     kind: Mapped[str] = mapped_column(String(20), default="easy", nullable=False)  # easy, intervals, tempo, long, race
     note: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    # structured session pasted by the user (running/workout_text.py) and its Garmin copy
+    title: Mapped[Optional[str]] = mapped_column(String(60), nullable=True)
+    workout_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    garmin_workout_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    garmin_schedule_id: Mapped[Optional[int]] = mapped_column(BigInteger, nullable=True)
+    sent_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    send_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
 
 class GarminWorkoutPush(Base):

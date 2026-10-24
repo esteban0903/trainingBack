@@ -38,6 +38,14 @@ NEW_COLUMNS: Dict[str, List[Tuple[str, str]]] = {
     "exercise_sets": [
         ("set_type_source", "VARCHAR(10)"),
     ],
+    "planned_runs": [
+        ("title", "VARCHAR(60)"),
+        ("workout_json", "TEXT"),
+        ("garmin_workout_id", "BIGINT"),
+        ("garmin_schedule_id", "BIGINT"),
+        ("sent_at", "TIMESTAMP"),
+        ("send_error", "TEXT"),
+    ],
 }
 
 DATA_VERSION = 2

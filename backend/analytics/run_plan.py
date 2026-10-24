@@ -242,16 +242,39 @@ def suggested_split_for(week: Dict[str, Any], day: date) -> Optional[str]:
     return week["assigned"].get(day.isoformat())
 
 
+def planned_run_dict(r: PlannedRun) -> Dict[str, Any]:
+    import json as _json
+
+    out = {"date": r.run_date.isoformat(), "kind": r.kind, "note": r.note,
+           **{k: RUN_KINDS[r.kind][k] for k in ("label", "emoji", "hard")}}
+    if r.workout_json:
+        out["session"] = _json.loads(r.workout_json)
+        out["title"] = r.title
+        out["sent"] = r.garmin_workout_id is not None and r.sent_at is not None
+        out["sent_at"] = r.sent_at.isoformat() + "Z" if r.sent_at else None
+        out["send_error"] = r.send_error
+    return out
+
+
 def planned_runs_payload(db: Session, start: date, end: date) -> List[Dict[str, Any]]:
     rows = db.query(PlannedRun).filter(PlannedRun.run_date >= start, PlannedRun.run_date <= end).order_by(PlannedRun.run_date).all()
-    return [{"date": r.run_date.isoformat(), "kind": r.kind, "note": r.note, **{k: RUN_KINDS[r.kind][k] for k in ("label", "emoji", "hard")}} for r in rows]
+    return [planned_run_dict(r) for r in rows]
 
 
 def replace_planned_runs(db: Session, start: date, end: date, runs: List[Dict[str, Any]]) -> None:
-    """Sets the planned runs for [start, end]: days not in `runs` are cleared."""
-    db.query(PlannedRun).filter(PlannedRun.run_date >= start, PlannedRun.run_date <= end).delete(synchronize_session=False)
-    for r in runs:
-        d = r["date"]
-        if start <= d <= end:
-            db.add(PlannedRun(run_date=d, kind=r["kind"], note=(r.get("note") or None)))
+    """
+    Sets the planned runs for [start, end]: days not in `runs` are cleared. Days that
+    stay keep their pasted session / Garmin workout (only the kind/note change).
+    """
+    wanted = {r["date"]: r for r in runs if start <= r["date"] <= end}
+    for row in db.query(PlannedRun).filter(PlannedRun.run_date >= start, PlannedRun.run_date <= end).all():
+        if row.run_date not in wanted:
+            db.delete(row)
+            continue
+        r = wanted.pop(row.run_date)
+        row.kind = r["kind"]
+        if r.get("note") is not None:
+            row.note = r.get("note") or None
+    for d, r in wanted.items():
+        db.add(PlannedRun(run_date=d, kind=r["kind"], note=(r.get("note") or None)))
     db.flush()

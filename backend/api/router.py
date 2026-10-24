@@ -27,7 +27,8 @@ from ..analytics.weekly_summary import get_weekly_calendar
 from ..analytics.running_analytics import get_running_analytics
 from ..analytics.manual import CATEGORIES as MANUAL_CATEGORIES, to_full_dict as manual_to_dict
 from ..analytics.plan import get_today_plan
-from ..analytics.run_plan import RUN_KINDS, planned_runs_payload, replace_planned_runs
+from ..analytics.run_plan import RUN_KINDS, planned_run_dict, planned_runs_payload, replace_planned_runs
+from ..running.sessions import get_auto_send, preview as running_preview, save_sessions, send_session, set_auto_send
 from ..database.models import (
     ExerciseMedia,
     Activity,
@@ -167,6 +168,15 @@ class PlannedRunsPayload(BaseModel):
     start: date
     end: date
     runs: List[PlannedRunItem] = []
+
+
+class RunTextRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=20000)
+    send: Optional[bool] = None  # None = follow the "auto send running" setting
+
+
+class AppSettingsRequest(BaseModel):
+    auto_send_running: bool
 
 
 class WorkoutPushRequest(BaseModel):
@@ -613,6 +623,50 @@ def set_planned_runs(payload: PlannedRunsPayload, db: Session = Depends(get_db))
     replace_planned_runs(db, payload.start, payload.end, [r.model_dump() for r in payload.runs])
     db.commit()
     return planned_runs_payload(db, payload.start, payload.end)
+
+
+# --- Pasted running sessions -> run plan + Garmin ---
+@router.post("/running/sessions/preview")
+def preview_running_sessions(payload: RunTextRequest):
+    """Parses the pasted week (nothing is saved)."""
+    return running_preview(payload.text, local_today())
+
+
+@router.post("/running/sessions")
+def save_running_sessions(payload: RunTextRequest, db: Session = Depends(get_db)):
+    """Saves the pasted sessions in the run plan and (optionally) sends them to the watch."""
+    try:
+        rows = save_sessions(db, payload.text, local_today())
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    send = payload.send if payload.send is not None else get_auto_send(db)
+    if send and not garmin_service.mock_mode:
+        client = garmin_service._get_client()
+        rows = [send_session(db, client, r.run_date) for r in rows]
+    return {"sent": bool(send and not garmin_service.mock_mode), "sessions": [planned_run_dict(r) for r in rows]}
+
+
+@router.post("/running/sessions/{run_date}/send")
+def send_running_session(run_date: date, db: Session = Depends(get_db)):
+    """Creates/updates the Garmin workout of that day's pasted session and schedules it."""
+    if garmin_service.mock_mode:
+        raise HTTPException(status_code=400, detail="Not available in mock mode")
+    try:
+        row = send_session(db, garmin_service._get_client(), run_date)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    return planned_run_dict(row)
+
+
+@router.get("/settings/app")
+def get_app_settings(db: Session = Depends(get_db)):
+    return {"auto_send_running": get_auto_send(db)}
+
+
+@router.put("/settings/app")
+def update_app_settings(payload: AppSettingsRequest, db: Session = Depends(get_db)):
+    set_auto_send(db, payload.auto_send_running)
+    return {"auto_send_running": get_auto_send(db)}
 
 
 # --- Gym workouts -> Garmin Connect ---
