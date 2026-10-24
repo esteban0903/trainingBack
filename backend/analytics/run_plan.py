@@ -97,6 +97,7 @@ def get_runs(db: Session, start: date, end: date, today: Optional[date] = None) 
             entry["effort"] = res["effort"]
             entry["effort_label"] = res["effort_label"]
             entry["hard"] = res["effort"] == "hard"
+            entry["performance"] = (res.get("performance") or {}).get("level")
         prev = out.get(d)
         # Two runs the same day: keep the hardest one.
         if prev is None or prev["source"] == "planned" or rank.get(entry.get("effort"), 1) > rank.get(prev.get("effort"), 1):
@@ -111,8 +112,37 @@ def _run_weight(entry: Dict[str, Any]) -> int:
     return 2 if entry.get("hard") else 1
 
 
+def _recovery_flags(w: Dict[str, Any]) -> List[str]:
+    """Signs of poor recovery vs his own 30-day baseline. Notes stay qualitative: the plan is on the public link."""
+    b = w.get("baseline") or {}
+    flags: List[str] = []
+    bb = w.get("body_battery_wake")
+    if bb is not None and (bb < 40 or (b.get("body_battery_wake") and bb <= b["body_battery_wake"] - 20)):
+        flags.append("low Body Battery on waking")
+    hrv, hrv_base = w.get("hrv_last_night"), b.get("hrv_last_night") or w.get("hrv_weekly_avg")
+    if str(w.get("hrv_status") or "").upper() in ("LOW", "POOR"):
+        flags.append("low HRV status")
+    elif hrv and hrv_base and hrv <= hrv_base * 0.88:
+        flags.append("HRV below your usual")
+    rhr = w.get("resting_hr")
+    rhr_base = b.get("resting_hr") or w.get("resting_hr_7d")
+    if rhr and rhr_base and rhr >= rhr_base + 5:
+        flags.append("resting HR above your usual")
+    st = w.get("stress_avg")
+    if st is not None and (st >= 50 or (b.get("stress_avg") and st >= b["stress_avg"] + 12)):
+        flags.append("high stress")
+    sleep_score, sleep_h = w.get("sleep_score"), w.get("sleep_hours")
+    if (sleep_score is not None and sleep_score < 50) or (sleep_h is not None and sleep_h < 6):
+        flags.append("poor sleep")
+    return flags
+
+
 def _wellness_points(w: Optional[Dict[str, Any]]) -> Tuple[int, List[str]]:
-    """Garmin Training Readiness / recovery time -> extra fatigue points + notes."""
+    """
+    Garmin recovery picture -> fatigue points for leg days (can be -1 when very well recovered).
+    Training Readiness already blends sleep, HRV and recovery time, so when it is there the other
+    signals only add a point if several agree (no double counting); without it they count more.
+    """
     if not w:
         return 0, []
     pts, notes = 0, []
@@ -128,10 +158,30 @@ def _wellness_points(w: Optional[Dict[str, Any]]) -> Tuple[int, List[str]]:
     if rec is not None and rec >= 36:
         pts += 1
         notes.append(f"{rec} h of recovery time left")
-    sleep = w.get("sleep_score")
-    if sleep is not None and sleep < 50 and not pts:
-        notes.append(f"short/poor sleep (score {sleep})")
+    flags = _recovery_flags(w)
+    if score is not None:
+        if len(flags) >= 2:
+            pts += 1
+            notes.append(", ".join(flags))
+        elif flags and not pts:
+            notes.append(flags[0])
+    elif flags:
+        pts += 2 if len(flags) >= 3 else 1
+        notes.append(", ".join(flags))
+    if pts == 0 and not flags and score is not None and score >= 75 and (w.get("body_battery_wake") or 100) >= 60:
+        pts = -1
+        notes.append(f"well recovered (Training Readiness {score})")
     return pts, notes
+
+
+def _weekly_load_points(weekly: Optional[Dict[str, Any]]) -> Tuple[int, List[str]]:
+    """Running load of the last 7 days vs the runner's usual week (acute:chronic)."""
+    if not weekly or not weekly.get("ratio"):
+        return 0, []
+    r = weekly["ratio"]
+    if r >= 1.5:
+        return 1, [f"running load this week {r:.1f}x your usual"]
+    return 0, []
 
 
 def _level(score: int) -> Dict[str, str]:
@@ -141,7 +191,8 @@ def _level(score: int) -> Dict[str, str]:
 
 
 def load_score(
-    runs: Dict[date, Dict[str, Any]], day: date, split: Optional[str], wellness: Optional[Dict[str, Any]] = None
+    runs: Dict[date, Dict[str, Any]], day: date, split: Optional[str], wellness: Optional[Dict[str, Any]] = None,
+    weekly: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Running fatigue for a gym split on `day` (0 = fresh). Only legs/glutes are affected.
@@ -161,9 +212,13 @@ def load_score(
             how = f" ({entry['effort_label'].lower()})" if entry.get("effort_label") else ""
             if pts or entry.get("source") == "planned":
                 notes.append(f"{entry['label']} {when}{how}")
+        if before and before.get("source") == "done" and before.get("performance") == "below" and _run_weight(before) < 2:
+            score += 1
+            notes.append("yesterday's run was below your usual level (fatigue sign)")
         w_pts, w_notes = _wellness_points(wellness)
-        score += w_pts
-        notes.extend(w_notes)
+        k_pts, k_notes = _weekly_load_points(weekly)
+        score += w_pts + k_pts
+        notes.extend(w_notes + k_notes)
         if after and after["hard"]:
             score += 1
             notes.append(f"{after['label']} tomorrow")
@@ -172,6 +227,7 @@ def load_score(
             notes.append("race in the next 2 days")
     elif same and same["kind"] in ("long", "race"):
         notes.append(f"{same['label']} the same day (upper body, loads unchanged)")
+    score = max(0, score)
     return {"score": score, **_level(score), "notes": notes}
 
 

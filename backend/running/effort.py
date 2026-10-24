@@ -17,7 +17,7 @@ long / race), the reasons in plain words, and how it affects the gym.
 import json
 import math
 from bisect import bisect_left
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta  # noqa: F401
 from statistics import median, pstdev
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -84,6 +84,104 @@ def _laps_alternate(r: Optional[RunningActivity]) -> int:
     return sum(fast) if switches >= 3 else 0
 
 
+def _climb_per_km(r: Optional[RunningActivity]) -> float:
+    if not r or not r.distance_meters:
+        return 0.0
+    return (r.elevation_gain or 0.0) / (r.distance_meters / 1000.0)
+
+
+def _efficiency(a: Activity) -> Optional[float]:
+    """Metres covered per heartbeat (speed / HR), corrected a bit for climbing."""
+    r = a.running
+    if not r or not r.average_speed_mps or not a.average_hr:
+        return None
+    speed = r.average_speed_mps * (1 + 0.006 * _climb_per_km(r))  # ~0.6% per m/km of climb
+    return speed * 60.0 / a.average_hr
+
+
+def _cardiac_drift(r: Optional[RunningActivity]) -> Optional[float]:
+    """Loss of efficiency (speed/HR) from the first to the second half of a steady run, as a fraction."""
+    if not r or not r.splits or len(r.splits) < 4:
+        return None
+    laps = [s for s in r.splits if s.average_hr and s.pace_sec_km and s.distance_meters and s.distance_meters >= 200]
+    if len(laps) < 4:
+        return None
+    half = len(laps) // 2
+
+    def eff(ls):
+        dist = sum(s.distance_meters for s in ls)
+        secs = sum(s.distance_meters / 1000.0 * s.pace_sec_km for s in ls)
+        hr = sum(s.average_hr * s.distance_meters for s in ls) / dist
+        return (dist / secs) / hr if secs and hr else None
+
+    first, second = eff(laps[:half]), eff(laps[half:])
+    if not first or not second:
+        return None
+    return (first - second) / first
+
+
+def performance(a: Activity, hist: "History", run_type: str) -> Dict[str, Any]:
+    """How well he ran (not how hard): efficiency vs his history, HR drift, cadence, VO2 max trend."""
+    r = a.running
+    notes: List[str] = []
+    level = "usual"
+    dist = (r.distance_meters if r else 0.0) or 0.0
+    eff = _efficiency(a)
+    base = hist.usual_efficiency(dist) if dist and run_type != "intervals" else None
+    if eff and base:
+        diff = (eff - base) / base
+        if diff >= 0.03:
+            level = "above"
+            notes.append(f"{diff:.0%} more distance per heartbeat than your usual for this distance: your fitness is showing.")
+        elif diff <= -0.04:
+            level = "below"
+            notes.append(f"{-diff:.0%} less distance per heartbeat than usual: fatigue, heat, poor sleep or illness can do this.")
+        else:
+            notes.append("Pace for your heart rate in your usual range.")
+    if _climb_per_km(r) >= 15:
+        notes.append(f"Hilly: {int(r.elevation_gain or 0)} m of climbing (already taken into account).")
+    if run_type in ("easy", "long", "tempo") and (a.duration_seconds or 0) >= 1800:
+        drift = _cardiac_drift(r)
+        if drift is not None:
+            if drift >= 0.06:
+                notes.append(f"Heart rate drifted {drift:.0%} in the second half: aerobic endurance to build (or heat/hydration).")
+                if level == "usual":
+                    level = "below" if drift >= 0.10 else level
+            elif drift <= 0.03:
+                notes.append("Steady heart rate to the end: good aerobic endurance.")
+    cad, cad_base = (r.avg_cadence if r else None), hist.usual_cadence()
+    if cad and cad_base and abs(cad - cad_base) / cad_base >= 0.04:
+        notes.append(f"Cadence {int(cad)} spm vs your usual {int(cad_base)}.")
+    vo2 = _metrics(a).get("vO2MaxValue")
+    if vo2:
+        prev = hist.vo2max_before(a.start_time_local)
+        if prev and abs(float(vo2) - prev) >= 1:
+            notes.append(f"Garmin VO2 max {float(vo2):g} ({'up' if float(vo2) > prev else 'down'} from {prev:g} a few weeks ago).")
+        else:
+            notes.append(f"Garmin VO2 max {float(vo2):g}.")
+    labels = {"above": "Better than your usual", "usual": "Your usual level", "below": "Below your usual"}
+    return {"level": level, "label": labels[level], "notes": notes}
+
+
+def weekly_running_load(db: Session, day: date) -> Optional[Dict[str, Any]]:
+    """Running load of the 7 days before `day` vs his average week of the previous 4 weeks."""
+    end = datetime.combine(day, datetime.min.time())
+    hist = load_history(db, end)
+    acute, chronic = 0.0, 0.0
+    for a in hist.runs:
+        l = _load(a, hist.hr_max) if hist.hr_max else a.training_load
+        if l is None:
+            continue
+        if a.start_time_local >= end - timedelta(days=7):
+            acute += l
+        elif a.start_time_local >= end - timedelta(days=35):
+            chronic += l
+    chronic /= 4.0
+    if chronic <= 0:
+        return None
+    return {"acute": round(acute), "chronic": round(chronic), "ratio": round(acute / chronic, 2)}
+
+
 class History:
     """The runner's recent runs, for personal baselines."""
 
@@ -96,6 +194,26 @@ class History:
         self.loads = sorted(l for l in (_load(a, self.hr_max) for a in runs) if l is not None)
         self.distances = sorted(a.running.distance_meters for a in runs if a.running and a.running.distance_meters)
         self.enough = len(runs) >= MIN_HISTORY
+
+    def similar(self, distance_m: float) -> List[Activity]:
+        return [a for a in self.runs if a.running and a.running.distance_meters
+                and 0.6 <= a.running.distance_meters / max(distance_m, 1) <= 1.6]
+
+    def usual_efficiency(self, distance_m: float) -> Optional[float]:
+        """Median metres per heartbeat of his steady runs of a similar distance."""
+        vals = [e for e in (_efficiency(a) for a in self.similar(distance_m) if not _laps_alternate(a.running)) if e]
+        return median(vals) if len(vals) >= 4 else None
+
+    def usual_cadence(self) -> Optional[float]:
+        vals = [a.running.avg_cadence for a in self.runs if a.running and a.running.avg_cadence]
+        return median(vals) if len(vals) >= 4 else None
+
+    def vo2max_before(self, when: datetime) -> Optional[float]:
+        """Last VO2 max Garmin gave at least 3 weeks before `when` (for the trend)."""
+        older = [a for a in self.runs if a.start_time_local <= when - timedelta(days=21) and _metrics(a).get("vO2MaxValue")]
+        if not older:
+            return None
+        return float(_metrics(max(older, key=lambda x: x.start_time_local))["vO2MaxValue"])
 
     def usual_pace(self, distance_m: float) -> Optional[float]:
         similar = [a.running.average_pace_sec_km for a in self.runs
@@ -236,6 +354,7 @@ def analyze(a: Activity, hist: History, planned: Optional[Dict[str, Any]] = None
     }[effort]
 
     return {
+        "performance": performance(a, hist, run_type),
         "activity_id": a.id,
         "date": a.start_time_local.date().isoformat(),
         "type": run_type,

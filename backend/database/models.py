@@ -312,4 +312,8 @@ class DailyWellness(Base):
     hrv_weekly_avg: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     hrv_status: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)         # BALANCED, UNBALANCED, LOW, POOR
     resting_hr: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    resting_hr_7d: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)        # Garmin's 7-day average
+    body_battery_wake: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)    # Body Battery when waking up
+    body_battery_high: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    stress_avg: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)           # all-day average stress 0-100
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

@@ -85,6 +85,19 @@ def hrv_fields(raw: Any) -> Dict[str, Any]:
     }
 
 
+def summary_fields(raw: Any) -> Dict[str, Any]:
+    """Daily summary: resting HR (+ 7-day average), Body Battery and all-day stress."""
+    raw = raw if isinstance(raw, dict) else {}
+    stress = _int(raw.get("averageStressLevel"))
+    return {
+        "resting_hr": _int(raw.get("restingHeartRate")),
+        "resting_hr_7d": _int(raw.get("lastSevenDaysAvgRestingHeartRate")),
+        "body_battery_wake": _int(raw.get("bodyBatteryAtWakeTime")),
+        "body_battery_high": _int(raw.get("bodyBatteryHighestValue")),
+        "stress_avg": stress if stress is not None and stress >= 0 else None,  # -1/-2 = not enough data
+    }
+
+
 def fetch_day(client, day: date) -> Dict[str, Any]:
     iso = day.isoformat()
     out: Dict[str, Any] = {}
@@ -92,7 +105,7 @@ def fetch_day(client, day: date) -> Dict[str, Any]:
         ("readiness", lambda: readiness_fields(client.get_training_readiness(iso))),
         ("sleep", lambda: sleep_fields(client.get_sleep_data(iso))),
         ("hrv", lambda: hrv_fields(client.get_hrv_data(iso))),
-        ("rhr", lambda: {"resting_hr": _int(_get(client.get_user_summary(iso), "restingHeartRate"))}),
+        ("summary", lambda: summary_fields(client.get_user_summary(iso))),
     )
     for name, call in calls:
         try:
@@ -148,4 +161,37 @@ def wellness_dict(w: Optional[DailyWellness]) -> Optional[Dict[str, Any]]:
         "hrv_weekly_avg": w.hrv_weekly_avg,
         "hrv_status": w.hrv_status,
         "resting_hr": w.resting_hr,
+        "resting_hr_7d": w.resting_hr_7d,
+        "body_battery_wake": w.body_battery_wake,
+        "body_battery_high": w.body_battery_high,
+        "stress_avg": w.stress_avg,
     }
+
+
+BASELINE_DAYS = 30
+
+
+def wellness_context(db: Session, target: date) -> Optional[Dict[str, Any]]:
+    """Latest reading + the runner's own 30-day baselines (so 'low' means low FOR HIM)."""
+    w = latest_wellness(db, target)
+    out = wellness_dict(w)
+    if out is None:
+        return None
+    rows = (
+        db.query(DailyWellness)
+        .filter(DailyWellness.day < w.day, DailyWellness.day >= w.day - timedelta(days=BASELINE_DAYS))
+        .all()
+    )
+
+    def base(attr: str) -> Optional[float]:
+        vals = sorted(getattr(r, attr) for r in rows if getattr(r, attr) is not None)
+        return float(vals[len(vals) // 2]) if len(vals) >= 5 else None
+
+    out["baseline"] = {
+        "resting_hr": base("resting_hr"),
+        "hrv_last_night": base("hrv_last_night"),
+        "stress_avg": base("stress_avg"),
+        "body_battery_wake": base("body_battery_wake"),
+        "sleep_seconds": base("sleep_seconds"),
+    }
+    return out

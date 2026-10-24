@@ -190,3 +190,92 @@ def test_recent_effort_endpoint_and_calendar_chip(db):
     db.commit()
     chips = planned_sessions_by_day(db, date(2026, 10, 26), date(2026, 11, 1), today=date(2026, 10, 24))
     assert list(chips) == ["2026-10-28"] and chips["2026-10-28"]["title"] == "Series" and chips["2026-10-28"]["sent"] is False
+
+
+# ------------------------------------------------------------------ recovery vs his own baselines
+def test_summary_fields_body_battery_stress():
+    f = gw.summary_fields({"restingHeartRate": 50, "lastSevenDaysAvgRestingHeartRate": 48, "bodyBatteryAtWakeTime": 35,
+                           "bodyBatteryHighestValue": 70, "averageStressLevel": -1})
+    assert f == {"resting_hr": 50, "resting_hr_7d": 48, "body_battery_wake": 35, "body_battery_high": 70, "stress_avg": None}
+
+
+def _w(**kw):
+    base = {"readiness_score": None, "recovery_hours": None, "sleep_score": None, "sleep_hours": None,
+            "hrv_last_night": None, "hrv_weekly_avg": None, "hrv_status": None, "resting_hr": None,
+            "resting_hr_7d": None, "body_battery_wake": None, "stress_avg": None, "baseline": {}}
+    base.update(kw)
+    return base
+
+
+def test_secondary_signals_without_readiness_count():
+    w = _w(body_battery_wake=30, resting_hr=58, baseline={"resting_hr": 51.0}, stress_avg=55)
+    pts, notes = _wellness_points(w)
+    assert pts == 2 and "low Body Battery" in notes[0] and "resting HR above your usual" in notes[0]
+
+
+def test_secondary_signals_with_readiness_need_two_to_add():
+    one = _w(readiness_score=60, body_battery_wake=30)
+    assert _wellness_points(one)[0] == 0 and "low Body Battery" in _wellness_points(one)[1][0]
+    two = _w(readiness_score=60, body_battery_wake=30, hrv_last_night=40, baseline={"hrv_last_night": 52.0})
+    assert _wellness_points(two)[0] == 1
+
+
+def test_well_recovered_softens_a_moderate_run():
+    runs = {date(2026, 10, 24): {"source": "done", "effort": "moderate", "effort_label": "Moderate", "label": "Easy run",
+                                 "kind": "easy", "hard": False}}
+    assert load_score(runs, date(2026, 10, 25), "legs")["level"] == "caution"
+    fresh = load_score(runs, date(2026, 10, 25), "legs", _w(readiness_score=82, body_battery_wake=80))
+    assert fresh["level"] == "fresh" and any("well recovered" in n for n in fresh["notes"])
+
+
+def test_wellness_context_baselines(db):
+    for i in range(1, 8):
+        db.add(DailyWellness(day=date(2026, 10, 24) - timedelta(days=i), resting_hr=50 + (i % 2), hrv_last_night=55.0))
+    db.add(DailyWellness(day=date(2026, 10, 24), resting_hr=57, hrv_last_night=44.0, readiness_score=55))
+    db.commit()
+    ctx = gw.wellness_context(db, date(2026, 10, 25))
+    assert ctx["baseline"]["resting_hr"] in (50.0, 51.0) and ctx["baseline"]["hrv_last_night"] == 55.0
+    pts, notes = _wellness_points(ctx)
+    assert pts == 1 and "HRV below your usual" in notes[0] and "resting HR above" in notes[0]
+
+
+# ------------------------------------------------------------------ performance (how well, not how hard)
+def test_performance_above_and_below_usual(db):
+    from backend.running.effort import analyze_activity
+
+    good = run(db, datetime(2026, 10, 21, 6, 30), 7.0, 320, 146, 168)  # faster at the same HR
+    res = analyze_activity(db, good)
+    assert res["performance"]["level"] == "above"
+    bad = run(db, datetime(2026, 10, 22, 6, 30), 7.0, 370, 156, 172)  # slower with higher HR
+    assert analyze_activity(db, bad)["performance"]["level"] == "below"
+
+
+def test_cardiac_drift_detected(db):
+    from backend.running.effort import _cardiac_drift
+
+    laps = [(1000, 345)] * 8
+    a = run(db, datetime(2026, 10, 21, 6, 30), 8.0, 345, 150, 175, laps=laps)
+    for i, s in enumerate(a.running.splits):
+        s.average_hr = 140 if i < 4 else 158
+    db.commit()
+    assert _cardiac_drift(a.running) >= 0.10
+
+
+def test_below_par_run_yesterday_adds_leg_fatigue():
+    runs = {date(2026, 10, 24): {"source": "done", "effort": "easy", "effort_label": "Easy for you", "label": "Easy run",
+                                 "kind": "easy", "hard": False, "performance": "below"}}
+    ls = load_score(runs, date(2026, 10, 25), "legs")
+    assert ls["level"] == "caution" and any("below your usual level" in n for n in ls["notes"])
+
+
+def test_weekly_running_load_ratio(db):
+    from backend.running.effort import weekly_running_load
+
+    base = weekly_running_load(db, date(2026, 10, 20))
+    assert base and 0.5 <= base["ratio"] <= 1.6
+    for i in range(4):
+        run(db, datetime(2026, 10, 15 + i, 6, 30), 12.0, 330, 165, 185)
+    assert weekly_running_load(db, date(2026, 10, 20))["ratio"] > base["ratio"] + 0.5
+    from backend.analytics.run_plan import _weekly_load_points
+
+    assert _weekly_load_points({"ratio": 1.7})[0] == 1 and _weekly_load_points({"ratio": 1.1})[0] == 0

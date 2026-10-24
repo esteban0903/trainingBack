@@ -50,6 +50,12 @@ NEW_COLUMNS: Dict[str, List[Tuple[str, str]]] = {
         ("sent_at", "TIMESTAMP"),
         ("send_error", "TEXT"),
     ],
+    "daily_wellness": [
+        ("resting_hr_7d", "INTEGER"),
+        ("body_battery_wake", "INTEGER"),
+        ("body_battery_high", "INTEGER"),
+        ("stress_avg", "INTEGER"),
+    ],
 }
 
 DATA_VERSION = 2

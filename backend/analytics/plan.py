@@ -24,7 +24,7 @@ from ..database.models import Activity, Exercise, StrengthExercise, StrengthWork
 from ..recommendations.engine import _session_summary, build_suggestion, history_sessions, with_reps
 from ..workouts.increments import weight_increment
 from ..workouts.naming import DEFAULT_ROTATION, GYM_SPLITS, SPLIT_BY_KEY
-from .run_plan import apply_running_context, get_runs, load_score, plan_week, suggested_split_for
+from .run_plan import LOWER_BODY_SPLITS, apply_running_context, get_runs, load_score, plan_week, suggested_split_for
 
 LOOKBACK_WEEKS = 10
 
@@ -91,7 +91,10 @@ def get_today_plan(db: Session, today: Optional[date] = None, split: Optional[st
     if suggested is None and pending:
         # Nothing placed today (trained already, weekend, or better on another day):
         # still offer the pending split that suits today best.
-        suggested = min(pending, key=lambda k: (load_score(runs, today, k)["score"], rotation.index(k)))
+        from ..garmin.wellness import wellness_context
+
+        w_ctx = wellness_context(db, today)
+        suggested = min(pending, key=lambda k: (load_score(runs, today, k, w_ctx)["score"], rotation.index(k)))
 
     splits_out = []
     for k in rotation:
@@ -139,10 +142,12 @@ def get_today_plan(db: Session, today: Optional[date] = None, split: Optional[st
 def _build_split_plan(db: Session, split: str, today: date, monday: date, runs: Dict[date, Dict[str, Any]]) -> Dict[str, Any]:
     meta = SPLIT_BY_KEY[split]
     start_of_today = datetime.combine(today, datetime.min.time())
-    from ..garmin.wellness import latest_wellness, wellness_dict
+    from ..garmin.wellness import wellness_context
+    from ..running.effort import weekly_running_load
 
-    wellness = wellness_dict(latest_wellness(db, today))
-    load = load_score(runs, today, split, wellness)  # only short notes reach the (public) API
+    wellness = wellness_context(db, today)
+    weekly = weekly_running_load(db, today) if split in LOWER_BODY_SPLITS else None
+    load = load_score(runs, today, split, wellness, weekly)  # only short notes reach the (public) API
 
     # Last 3 sessions of this split before today (most recent first)
     sessions = (

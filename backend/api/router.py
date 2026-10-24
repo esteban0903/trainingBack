@@ -677,6 +677,7 @@ def recent_run_effort(limit: int = 6, db: Session = Depends(get_db)):
             "effort_label": res["effort_label"],
             "verdict": res["verdict"],
             "reasons": res["reasons"],
+            "performance": res.get("performance"),
         })
     latest = None
     try:
