@@ -107,3 +107,35 @@ def send_session(db: Session, client, run_date: date) -> PlannedRun:
         logger.error(f"Could not send run of {run_date}: {e}")
     db.commit()
     return row
+
+
+# ------------------------------------------------------------------ delete
+def _ignore_missing(fn, *args) -> None:
+    """Garmin call that may fail because the user already deleted it in Garmin Connect."""
+    try:
+        fn(*args)
+    except Exception as e:
+        if "404" in str(e) or "not found" in str(e).lower():
+            return
+        raise
+
+
+def remove_from_garmin(client, workout_id: Optional[int], schedule_id: Optional[int]) -> None:
+    """Takes a session off the calendar/watch and deletes the workout this app created."""
+    if client is None:
+        return
+    if schedule_id:
+        _ignore_missing(client.unschedule_workout, schedule_id)
+    if workout_id:
+        _ignore_missing(client.delete_workout, workout_id)
+
+
+def delete_session(db: Session, client, run_date: date) -> bool:
+    """Deletes the day's run (and its Garmin workout). Returns False if there was nothing."""
+    row = db.query(PlannedRun).filter(PlannedRun.run_date == run_date).first()
+    if row is None:
+        return False
+    remove_from_garmin(client, row.garmin_workout_id, row.garmin_schedule_id)  # raises -> nothing deleted
+    db.delete(row)
+    db.commit()
+    return True

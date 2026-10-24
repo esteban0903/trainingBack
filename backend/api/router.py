@@ -6,6 +6,7 @@ Strength Details (with automatic last_valid_session comparison),
 Exercises, Custom Metadata, History, and Recommendations.
 """
 
+import logging
 import os
 import urllib.parse
 from datetime import date, datetime, timedelta
@@ -28,7 +29,15 @@ from ..analytics.running_analytics import get_running_analytics
 from ..analytics.manual import CATEGORIES as MANUAL_CATEGORIES, to_full_dict as manual_to_dict
 from ..analytics.plan import get_today_plan
 from ..analytics.run_plan import RUN_KINDS, planned_run_dict, planned_runs_payload, replace_planned_runs
-from ..running.sessions import get_auto_send, preview as running_preview, save_sessions, send_session, set_auto_send
+from ..running.sessions import (
+    delete_session,
+    get_auto_send,
+    preview as running_preview,
+    remove_from_garmin,
+    save_sessions,
+    send_session,
+    set_auto_send,
+)
 from ..database.models import (
     ExerciseMedia,
     Activity,
@@ -37,6 +46,7 @@ from ..database.models import (
     ExerciseSet,
     GarminWorkoutPush,
     ManualSession,
+    PlannedRun,
     RunningActivity,
     RunningSplit,
     StrengthExercise,
@@ -120,6 +130,7 @@ def _check_cron_secret(authorization: Optional[str]) -> None:
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 router = APIRouter()
+logger = logging.getLogger("api")
 
 
 @router.get("/auth/check")
@@ -620,8 +631,22 @@ def set_planned_runs(payload: PlannedRunsPayload, db: Session = Depends(get_db))
     for r in payload.runs:
         if r.kind not in RUN_KINDS:
             raise HTTPException(status_code=400, detail=f"kind must be one of {list(RUN_KINDS)}")
+    # days cleared in the planner that had a session on the watch: take it off Garmin too
+    kept = {r.date for r in payload.runs}
+    on_watch = [
+        (p.run_date, p.garmin_workout_id, p.garmin_schedule_id)
+        for p in db.query(PlannedRun).filter(PlannedRun.run_date >= payload.start, PlannedRun.run_date <= payload.end)
+        if p.garmin_workout_id and p.run_date not in kept
+    ]
     replace_planned_runs(db, payload.start, payload.end, [r.model_dump() for r in payload.runs])
     db.commit()
+    if on_watch and not garmin_service.mock_mode:
+        client = garmin_service._get_client()
+        for d, wid, sid in on_watch:
+            try:
+                remove_from_garmin(client, wid, sid)
+            except Exception as e:
+                logger.warning(f"Could not remove the Garmin workout of {d}: {e}")
     return planned_runs_payload(db, payload.start, payload.end)
 
 
@@ -656,6 +681,19 @@ def send_running_session(run_date: date, db: Session = Depends(get_db)):
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     return planned_run_dict(row)
+
+
+@router.delete("/running/sessions/{run_date}")
+def delete_running_session(run_date: date, db: Session = Depends(get_db)):
+    """Deletes that day's run from the plan, the Garmin calendar and the watch."""
+    client = None if garmin_service.mock_mode else garmin_service._get_client()
+    try:
+        found = delete_session(db, client, run_date)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Could not remove it from Garmin: {e}")
+    if not found:
+        raise HTTPException(status_code=404, detail="No run planned that day")
+    return {"deleted": run_date.isoformat()}
 
 
 @router.get("/settings/app")

@@ -61,6 +61,15 @@ class FakeGarmin:
         self.scheduled.append((wid, day))
         return {"workoutScheduleId": 5000 + len(self.scheduled)}
 
+    unscheduled: list = []
+    deleted: list = []
+
+    def unschedule_workout(self, sid):
+        self.unscheduled.append(sid)
+
+    def delete_workout(self, wid):
+        self.deleted.append(wid)
+
 
 # ------------------------------------------------------------------ format
 def test_parses_the_week():
@@ -209,3 +218,45 @@ def test_auto_send_setting(db):
 def test_duplicate_days_are_rejected():
     out = rs.preview("Martes 28/10 A\n- Correr 5 km\n28/10 B\n- Correr 3 km", TODAY)
     assert not out["ok"] and "only one run per day" in out["sessions"][0]["errors"][-1]["message"]
+
+
+def test_delete_removes_it_from_the_watch(db):
+    rs.save_sessions(db, WEEK, TODAY)
+    g = FakeGarmin()
+    g.unscheduled, g.deleted = [], []
+    row = rs.send_session(db, g, date(2026, 10, 28))
+    wid, sid = row.garmin_workout_id, row.garmin_schedule_id
+    assert rs.delete_session(db, g, date(2026, 10, 28)) is True
+    assert g.unscheduled == [sid] and g.deleted == [wid]
+    assert db.query(PlannedRun).filter_by(run_date=date(2026, 10, 28)).first() is None
+    assert rs.delete_session(db, g, date(2026, 10, 28)) is False
+    # a session that was never sent is only deleted locally
+    assert rs.delete_session(db, g, date(2026, 10, 29)) is True and g.deleted == [wid]
+
+
+def test_delete_tolerates_workouts_already_gone_in_garmin(db):
+    rs.save_sessions(db, WEEK, TODAY)
+    g = FakeGarmin()
+    rs.send_session(db, g, date(2026, 10, 28))
+
+    class Gone(FakeGarmin):
+        def unschedule_workout(self, sid):
+            raise RuntimeError("404 Client Error: Not Found")
+
+        def delete_workout(self, wid):
+            raise RuntimeError("404 Client Error: Not Found")
+
+    assert rs.delete_session(db, Gone(), date(2026, 10, 28)) is True
+
+
+def test_garmin_failure_keeps_the_session(db):
+    rs.save_sessions(db, WEEK, TODAY)
+    rs.send_session(db, FakeGarmin(), date(2026, 10, 28))
+
+    class Down(FakeGarmin):
+        def unschedule_workout(self, sid):
+            raise RuntimeError("503 Service Unavailable")
+
+    with pytest.raises(RuntimeError):
+        rs.delete_session(db, Down(), date(2026, 10, 28))
+    assert db.query(PlannedRun).filter_by(run_date=date(2026, 10, 28)).first() is not None
