@@ -49,7 +49,15 @@ PINNED: Dict[str, Tuple[str, str]] = {
     "v grip cable row": ("exercisedb", "fUBheHs"),           # cable seated row (A3P4O0R: dead GIF)
     "weighted crunch": ("exercisedb", "s8nrDXF"),
     "weighted leg extensions": ("exercisedb", "my33uHU"),    # machine leg extension
-    # Garmin names Esteban uses for other exercises (no better name in Garmin):
+    # the same exercises under their corrected names (rules.CANONICAL)
+    "barbell back squat": ("exercisedb", "qXTaZnJ"),
+    "barbell hip thrust": ("freedb", "Barbell_Hip_Thrust"),
+    "dumbbell side lunge": ("exercisedb", "GWoKnIm"),
+    "dumbbell lunge": ("exercisedb", "RRWFUcw"),
+    "dumbbell step up": ("exercisedb", "aXtJhlg"),
+    "captain's chair knee raise": ("exercisedb", "weoDEpH"),
+    "seated calf raise": ("exercisedb", "bOOdeyc"),
+    # Garmin names Esteban used for other exercises:
     "barbell siff squat": ("exercisedb", "qXTaZnJ"),         # barbell back squat
     "goblet squat": ("exercisedb", "GWoKnIm"),               # lateral / cossack squat holding a weight
     "dumbbell split squat": ("exercisedb", "RRWFUcw"),       # dumbbell lunge

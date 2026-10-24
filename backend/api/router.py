@@ -62,6 +62,7 @@ from ..media.service import (
     set_media_choice,
 )
 from ..garmin.service import garmin_service
+from ..garmin.exercise_fix import fix_garmin_workouts
 from ..garmin.workout_push import local_today, push_session, push_to_dict, restore_push
 from ..recommendations.engine import (
     generate_exercise_recommendation,
@@ -638,6 +639,28 @@ def restore_workout_push(push_id: int, db: Session = Depends(get_db)):
         return restore_push(db, garmin_service._get_client(), push_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/garmin/workouts/exercise-fixes")
+def preview_garmin_exercise_fixes(db: Session = Depends(get_db)):
+    """Which exercise names in the Garmin workouts would be swapped for Garmin's exact exercise (no changes)."""
+    if garmin_service.mock_mode:
+        raise HTTPException(status_code=400, detail="Not available in mock mode")
+    try:
+        return fix_garmin_workouts(db, garmin_service._get_client(), apply=False)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/garmin/workouts/exercise-fixes")
+def apply_garmin_exercise_fixes(db: Session = Depends(get_db)):
+    """Swaps the stand-in exercise names in the Garmin workouts (each workout is backed up and restorable)."""
+    if garmin_service.mock_mode:
+        raise HTTPException(status_code=400, detail="Not available in mock mode")
+    try:
+        return fix_garmin_workouts(db, garmin_service._get_client(), apply=True)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

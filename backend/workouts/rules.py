@@ -22,7 +22,59 @@ Specific rules:
 9. Alternating Lateral Raise With Static Hold -> 'Cable Lateral Raise' (Hombro)
 """
 
-from typing import Optional, Tuple
+from typing import Dict, Optional, Tuple
+
+# Exercises that were logged on the watch with the closest name Esteban could find,
+# and later corrected to Garmin's exact exercise (Oct 2026). BOTH the old and the new
+# Garmin name map to the SAME internal key, so the history stays continuous.
+# raw Garmin exerciseName -> (internal key, display name, muscle group)
+CANONICAL: Dict[str, Tuple[str, str, str]] = {
+    # back squat (Garmin's Spanish UI calls BARBELL_SIFF_SQUAT "Sentadilla con barra")
+    "BARBELL_SIFF_SQUAT": ("BARBELL_SIFF_SQUAT", "Barbell Back Squat", "Legs"),
+    "BARBELL_BACK_SQUAT": ("BARBELL_SIFF_SQUAT", "Barbell Back Squat", "Legs"),
+    # hip thrust on a bench
+    "GLUTE_BRIDGE": ("GLUTE_BRIDGE", "Barbell Hip Thrust", "Legs"),
+    "BARBELL_HIP_THRUST_WITH_BENCH": ("GLUTE_BRIDGE", "Barbell Hip Thrust", "Legs"),
+    "BARBELL_HIP_THRUST_ON_FLOOR": ("GLUTE_BRIDGE", "Barbell Hip Thrust", "Legs"),
+    # lateral squat holding a dumbbell, one side at a time
+    "GOBLET_SQUAT": ("GOBLET_SQUAT", "Dumbbell Side Lunge", "Legs"),
+    "DUMBBELL_SIDE_LUNGE": ("GOBLET_SQUAT", "Dumbbell Side Lunge", "Legs"),
+    "WEIGHTED_SIDE_LUNGE": ("GOBLET_SQUAT", "Dumbbell Side Lunge", "Legs"),
+    # dumbbell lunges
+    "DUMBBELL_SPLIT_SQUAT": ("DUMBBELL_SPLIT_SQUAT", "Dumbbell Lunge", "Legs"),
+    "DUMBBELL_LUNGE": ("DUMBBELL_SPLIT_SQUAT", "Dumbbell Lunge", "Legs"),
+    "WALKING_DUMBBELL_LUNGE": ("DUMBBELL_SPLIT_SQUAT", "Dumbbell Lunge", "Legs"),
+    # box step-up with a dumbbell (Garmin's STEP_CLIMB is a core exercise)
+    "STEP_CLIMB": ("STEP_CLIMB", "Dumbbell Step-up", "Legs"),
+    "WEIGHTED_STEP_CLIMB": ("STEP_CLIMB", "Dumbbell Step-up", "Legs"),
+    "DUMBBELL_STEP_UP": ("STEP_CLIMB", "Dumbbell Step-up", "Legs"),
+    # single-arm cable lateral raise
+    "ONE_ARM_CABLE_LATERAL_RAISE": ("CABLE_LATERAL_RAISE", "Cable Lateral Raise", "Shoulders"),
+    # knee raise on the captain's chair (Garmin's KNEE_TO_CHEST is a TRX exercise)
+    "KNEE_TO_CHEST": ("KNEE_TO_CHEST", "Captain's Chair Knee Raise", "Abs"),
+    "HANGING_KNEE_RAISE": ("KNEE_TO_CHEST", "Captain's Chair Knee Raise", "Abs"),
+    "WEIGHTED_HANGING_KNEE_RAISE": ("KNEE_TO_CHEST", "Captain's Chair Knee Raise", "Abs"),
+    # seated calf raise machine
+    "WEIGHTED_STANDING_CALF_RAISE": ("SEATED_CALF_EXTENSION", "Seated Calf Raise", "Legs"),
+    "STANDING_CALF_RAISE": ("SEATED_CALF_EXTENSION", "Seated Calf Raise", "Legs"),
+    "WEIGHTED_SEATED_CALF_RAISE": ("SEATED_CALF_EXTENSION", "Seated Calf Raise", "Legs"),
+    "SEATED_CALF_RAISE": ("SEATED_CALF_EXTENSION", "Seated Calf Raise", "Legs"),
+    "CALF_RAISES": ("SEATED_CALF_EXTENSION", "Seated Calf Raise", "Legs"),
+    "CALF_RAISE": ("SEATED_CALF_EXTENSION", "Seated Calf Raise", "Legs"),
+    # hip adduction machine (before: logged as hip abduction and told apart by weight)
+    "WEIGHTED_STANDING_ADDUCTION": ("HIP_ADDUCTION", "Hip Adduction", "Legs"),
+    "STANDING_ADDUCTION": ("HIP_ADDUCTION", "Hip Adduction", "Legs"),
+    # seated tibialis raise machine
+    "SEATED_DUMBBELL_TOE_RAISE": ("SEATED_TIBIALIS_RAISE_MACHINE", "Seated Tibialis Raise machine", "Legs"),
+    # exact Garmin names for exercises that used a stand-in before
+    "FACE_PULL": ("FACE_PULL", "Face Pull", "Shoulders"),
+    "DUMBBELL_LATERAL_RAISE": ("DUMBBELL_LATERAL_RAISE", "Dumbbell Lateral Raise", "Shoulders"),
+    "V_GRIP_CABLE_ROW": ("V_GRIP_CABLE_ROW", "V Grip Cable Row", "Back"),
+    "WEIGHTED_CRUNCH": ("WEIGHTED_CRUNCH", "Weighted Crunch", "Abs"),
+}
+
+# internal key -> (display name, muscle group): applied once to existing rows (data migration v2)
+DISPLAY_FIXES: Dict[str, Tuple[str, str]] = {key: (disp, grp) for key, disp, grp in CANONICAL.values()}
 
 
 def resolve_exercise_info(
@@ -46,6 +98,9 @@ def resolve_exercise_info(
     if best_weight_kg is not None and not best_weight_lb:
         best_weight_lb = float(best_weight_kg) * 2.20462
     bw_lb = float(best_weight_lb or 0.0)
+
+    if clean_raw in CANONICAL:
+        return CANONICAL[clean_raw]
 
     # Rule 1: Calf Raise
     if clean_raw in ("WEIGHTED_STANDING_CALF_RAISE", "STANDING_CALF_RAISE"):

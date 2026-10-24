@@ -40,7 +40,7 @@ NEW_COLUMNS: Dict[str, List[Tuple[str, str]]] = {
     ],
 }
 
-DATA_VERSION = 1
+DATA_VERSION = 2
 
 MUSCLE_GROUP_MAP = {
     "pecho": "Chest",
@@ -152,6 +152,26 @@ def migrate_data_v1(db: Session, rename: bool = True) -> Dict[str, int]:
     return stats
 
 
+def migrate_data_v2(db: Session) -> Dict[str, int]:
+    """
+    v2: exercises that were logged under a stand-in Garmin name get their real name
+    and muscle group (rules.DISPLAY_FIXES). Keys and history stay the same.
+    """
+    from ..workouts.rules import DISPLAY_FIXES
+
+    renamed = regrouped = 0
+    for ex in db.query(Exercise).filter(Exercise.name.in_(list(DISPLAY_FIXES))).all():
+        display, group = DISPLAY_FIXES[ex.name]
+        if ex.display_name != display:
+            ex.display_name = display
+            renamed += 1
+        meta = ex.metadata_info
+        if meta is not None and meta.muscle_group != group:
+            meta.muscle_group = group
+            regrouped += 1
+    return {"renamed": renamed, "regrouped": regrouped}
+
+
 def ensure_schema(engine: Engine, session_factory) -> None:
     Base.metadata.create_all(bind=engine)
     _add_missing_columns(engine)
@@ -164,6 +184,12 @@ def ensure_schema(engine: Engine, session_factory) -> None:
             _set_meta(db, "data_version", "1")
             db.commit()
             logger.info(f"Data migration v1 applied: {stats}")
+            current = 1
+        if current < 2:
+            stats = migrate_data_v2(db)
+            _set_meta(db, "data_version", "2")
+            db.commit()
+            logger.info(f"Data migration v2 applied: {stats}")
     except Exception:
         db.rollback()
         raise
