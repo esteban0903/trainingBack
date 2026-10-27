@@ -10,6 +10,7 @@ import logging
 import os
 import urllib.parse
 from datetime import date, datetime, timedelta
+from datetime import date as _Date  # field names below shadow `date` inside Pydantic models
 from functools import lru_cache
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
@@ -193,7 +194,7 @@ class AppSettingsRequest(BaseModel):
 
 
 class WorkoutPushRequest(BaseModel):
-    date: Optional[date] = None
+    date: Optional[_Date] = None
     split: Optional[str] = None
     dry_run: bool = False
 
