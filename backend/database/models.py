@@ -203,9 +203,22 @@ class ManualSession(Base):
     title: Mapped[str] = mapped_column(String(150), nullable=False)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     duration_minutes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
-    photo_data: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # compressed image as data URL
+    photo_data: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # legacy inline photo (moved to manual_photos)
+    photo_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("manual_photos.id", ondelete="SET NULL"), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    photo: Mapped[Optional["ManualPhoto"]] = relationship("ManualPhoto", lazy="select")
+
+
+class ManualPhoto(Base):
+    """A photo stored once (unique by hash) and shared by every session that uses it."""
+    __tablename__ = "manual_photos"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    sha256: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    data: Mapped[str] = mapped_column(Text, nullable=False)  # compressed image as data URL
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
 class AppMeta(Base):

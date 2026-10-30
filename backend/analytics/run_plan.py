@@ -14,7 +14,7 @@ Past days use the runs actually recorded; today and future days use the plan.
 
 from datetime import date, datetime, timedelta
 from itertools import combinations, permutations
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
@@ -284,11 +284,16 @@ def plan_week(
     rotation: List[str],
     done_this_week: Dict[str, date],
     trained_today: bool,
+    cycle_for: Optional[Callable[[date], Optional[str]]] = None,
 ) -> Dict[str, Any]:
     """
     Suggests on which remaining weekday each pending split goes, keeping
     leg/glute days away from hard runs; ties keep the usual rotation order
     and the earliest days.
+
+    With `cycle_for` (day -> split) the order is the rolling rotation instead:
+    each free weekday gets the split the rotation says, and runs only show up
+    as the per-day `load` flag.
     """
     monday = today - timedelta(days=today.weekday())
     sunday = monday + timedelta(days=6)
@@ -304,6 +309,9 @@ def plan_week(
     ]
 
     best: Optional[tuple] = None
+    if cycle_for is not None:
+        free_days_cycle = {d: cycle_for(d) for d in free_days}
+        free_days, pending = [], []
     k = min(len(pending), len(free_days))
     order = {s: i for i, s in enumerate(rotation)}
     for days in combinations(free_days, k):
@@ -315,6 +323,9 @@ def plan_week(
             if best is None or cost < best[0]:
                 best = (cost, list(zip(days, splits)))
     assigned: Dict[date, str] = dict(best[1]) if best else {}
+    if cycle_for is not None:
+        assigned = {d: s for d, s in free_days_cycle.items() if s}
+        pending = [k for k in rotation if k not in done_this_week]
 
     days_out = []
     for i in range(7):

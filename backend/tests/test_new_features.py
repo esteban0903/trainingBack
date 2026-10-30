@@ -119,25 +119,151 @@ def _gym(db, gid, name, split, when):
     return a
 
 
-def test_today_plan_rotation_skips_done_and_carries_over(test_db):
-    # Last week: full rotation Mon-Fri
+def _last_week_full_rotation(db):
     for i, sp in enumerate(["chest", "legs", "back", "glutes", "shoulders"]):
-        _gym(test_db, 10 + i, sp, sp, datetime(2026, 9, 14 + i, 18))
-    test_db.commit()
+        _gym(db, 10 + i, sp, sp, datetime(2026, 9, 14 + i, 18))
+    db.commit()
 
-    # Tuesday of the new week, Monday skipped -> still chest
-    plan = get_today_plan(test_db, date(2026, 9, 22))
+
+def test_today_plan_rotation_advances_with_the_days(test_db):
+    _last_week_full_rotation(test_db)  # last trained: shoulders on Fri 2026-09-18
+
+    # Monday after the full week -> chest
+    plan = get_today_plan(test_db, date(2026, 9, 21))
     assert plan["rotation"] == ["chest", "legs", "back", "glutes", "shoulders"]
     assert plan["suggested_split"] == "chest"
-    assert plan["done_count"] == 0
 
-    # Chest done on Tuesday -> Wednesday suggests legs
+    # Monday's chest skipped -> Tuesday moves on to legs, Wednesday to back
+    assert get_today_plan(test_db, date(2026, 9, 22))["suggested_split"] == "legs"
+    assert get_today_plan(test_db, date(2026, 9, 23))["suggested_split"] == "back"
+    assert get_today_plan(test_db, date(2026, 9, 22))["done_count"] == 0
+
+    # Chest done on Tuesday by choice -> the rotation restarts from it: Wednesday legs
     _gym(test_db, 30, "chest", "chest", datetime(2026, 9, 22, 18))
     test_db.commit()
     plan = get_today_plan(test_db, date(2026, 9, 23))
     assert plan["suggested_split"] == "legs"
     assert plan["done_count"] == 1
-    # User can still pick any split
+    # The week view follows the same cycle for the days left
+    gym_by_day = {d["date"]: (d["gym"] or {}).get("split") for d in plan["week"]}
+    assert gym_by_day["2026-09-22"] == "chest"
+    assert gym_by_day["2026-09-23"] == "legs"
+    assert gym_by_day["2026-09-24"] == "back"
+    assert gym_by_day["2026-09-25"] == "glutes"
+    # The user can still pick any split
     plan = get_today_plan(test_db, date(2026, 9, 23), split="shoulders")
     assert plan["selected_split"] == "shoulders"
     assert plan["plan"]["reference_session"]["date"] == "2026-09-18"
+
+
+def test_today_plan_rotation_skipped_day_and_restart(test_db):
+    _last_week_full_rotation(test_db)
+    _gym(test_db, 30, "chest", "chest", datetime(2026, 9, 21, 18))  # Mon chest
+    test_db.commit()
+    # Tuesday legs skipped -> Wednesday suggests back
+    assert get_today_plan(test_db, date(2026, 9, 22))["suggested_split"] == "legs"
+    assert get_today_plan(test_db, date(2026, 9, 23))["suggested_split"] == "back"
+    # ...but legs is done on Wednesday instead -> Thursday suggests back
+    _gym(test_db, 31, "legs", "legs", datetime(2026, 9, 23, 18))
+    test_db.commit()
+    assert get_today_plan(test_db, date(2026, 9, 24))["suggested_split"] == "back"
+    # Trained today: what is suggested is the next one
+    assert get_today_plan(test_db, date(2026, 9, 23))["suggested_split"] == "back"
+
+
+def test_today_plan_rotation_weekend_points_to_monday(test_db):
+    _last_week_full_rotation(test_db)  # last: shoulders on Fri
+    assert get_today_plan(test_db, date(2026, 9, 19))["suggested_split"] == "chest"  # Saturday
+    assert get_today_plan(test_db, date(2026, 9, 20))["suggested_split"] == "chest"  # Sunday
+    assert get_today_plan(test_db, date(2026, 9, 21))["suggested_split"] == "chest"  # Monday
+
+
+def test_manual_templates_group_repeated_sessions(test_db):
+    from backend.analytics.manual import manual_templates
+    from backend.database.models import ManualSession
+
+    test_db.add_all([
+        ManualSession(session_date=date(2026, 10, 20), category="therapy", title="Terapia 1", description="Banda", photo_data="data:image/jpeg;base64,AAA"),
+        ManualSession(session_date=date(2026, 10, 22), category="therapy", title="terapia 1 ", description="Banda x3"),
+        ManualSession(session_date=date(2026, 10, 21), category="mobility", title="Cadera"),
+    ])
+    test_db.commit()
+
+    templates = manual_templates(test_db)
+    assert len(templates) == 2
+    t1 = next(t for t in templates if t["category"] == "therapy")
+    assert t1["times_used"] == 2
+    assert t1["last_date"] == "2026-10-22"          # most recent copy wins the text
+    assert t1["description"] == "Banda x3"
+    assert t1["photo_from"] is not None              # newest session that has a photo
+    assert "photo_data" not in t1                    # never ship the image in the list
+    assert next(t for t in templates if t["category"] == "mobility")["photo_from"] is None
+
+
+def test_manual_photo_is_stored_once_and_shared(test_db):
+    from backend.analytics.manual import optimize_photos, photo_ref_of, prune_photos, store_photo, to_full_dict
+    from backend.database.models import ManualPhoto, ManualSession
+
+    img = "data:image/webp;base64,QUJD"
+    a = ManualSession(session_date=date(2026, 10, 20), category="therapy", title="T1", photo_id=store_photo(test_db, img))
+    test_db.add(a)
+    test_db.flush()
+    # re-using it (copy_photo_from) and uploading the very same image both land on one row
+    b = ManualSession(session_date=date(2026, 10, 22), category="therapy", title="T1", photo_id=photo_ref_of(test_db, a.id))
+    c = ManualSession(session_date=date(2026, 10, 24), category="therapy", title="T1", photo_id=store_photo(test_db, img))
+    test_db.add_all([b, c])
+    test_db.commit()
+    assert test_db.query(ManualPhoto).count() == 1
+    assert to_full_dict(c)["photo_data"] == img
+
+    test_db.delete(a)
+    test_db.delete(b)
+    test_db.flush()
+    assert prune_photos(test_db) == 0          # c still uses it
+    test_db.delete(c)
+    test_db.flush()
+    assert prune_photos(test_db) == 1          # nobody left: the photo goes too
+
+    # legacy inline photos move into the shared table, duplicates collapse
+    test_db.add_all([
+        ManualSession(session_date=date(2026, 10, 1), category="therapy", title="Old", photo_data=img),
+        ManualSession(session_date=date(2026, 10, 3), category="therapy", title="Old", photo_data=img),
+    ])
+    test_db.commit()
+    res = optimize_photos(test_db)
+    assert res["moved"] == 2 and res["unique_photos"] == 1
+
+
+def test_manual_template_pin_and_rename(test_db):
+    from backend.analytics.manual import manual_templates, rename_template, set_template_pinned
+    from backend.database.models import ManualSession
+
+    test_db.add_all([
+        ManualSession(session_date=date(2026, 10, 20), category="therapy", title="Terapia 1"),
+        ManualSession(session_date=date(2026, 10, 22), category="therapy", title="Terapia 1"),
+        ManualSession(session_date=date(2026, 10, 28), category="mobility", title="Cadera"),
+    ])
+    test_db.commit()
+    assert [t["title"] for t in manual_templates(test_db)] == ["Cadera", "Terapia 1"]   # newest first
+
+    set_template_pinned(test_db, "therapy", "Terapia 1", True)
+    test_db.commit()
+    assert [t["title"] for t in manual_templates(test_db)] == ["Terapia 1", "Cadera"]   # pinned first
+
+    assert rename_template(test_db, "therapy", "Terapia 1", "Rodilla A") == 2
+    test_db.commit()
+    names = manual_templates(test_db)
+    assert names[0]["title"] == "Rodilla A" and names[0]["pinned"] and names[0]["times_used"] == 2
+
+
+def test_rotation_order_is_configurable(test_db):
+    from backend.analytics.plan import get_rotation, set_rotation
+
+    assert get_rotation(test_db) == ["chest", "legs", "back", "glutes", "shoulders"]
+    set_rotation(test_db, ["legs", "chest", "legs", "back"])      # duplicates dropped, order kept
+    test_db.commit()
+    assert get_rotation(test_db) == ["legs", "chest", "back"]
+    with pytest.raises(ValueError):
+        set_rotation(test_db, ["chest", "yoga"])
+    with pytest.raises(ValueError):
+        set_rotation(test_db, [])

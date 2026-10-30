@@ -3,16 +3,18 @@ Today's Training Plan
 =====================
 Answers "what should I train today and with how much?":
 
-* Detects which gym splits (chest, legs, back, glutes, shoulders) were already
-  done this week (Mon-Sun) and spreads the pending ones over the remaining
-  weekdays, keeping leg/glute days away from hard runs (see run_plan.py).
-  If Monday was skipped, Tuesday still suggests chest.
+* Suggests the gym split with a rolling rotation anchored on the last split
+  actually trained: every weekday moves one step forward, so if Monday's chest
+  was skipped, Tuesday suggests legs. Training any split (the user can always
+  pick one) restarts the rotation from it: chest on Tuesday -> legs on Wednesday.
+  Leg/glute days are still flagged against hard runs (see run_plan.py).
 * For the chosen split, lists the exercises of the last session(s) of that
   split with what was lifted last time (working sets only, no warm-ups) and a
   double-progression suggestion (last ~2 months of history), adjusted for the
   runs done/planned around that day.
 """
 
+import json
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from statistics import median
@@ -20,11 +22,11 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session, selectinload
 
-from ..database.models import Activity, Exercise, StrengthExercise, StrengthWorkout
+from ..database.models import Activity, AppMeta, Exercise, StrengthExercise, StrengthWorkout
 from ..recommendations.engine import _session_summary, build_suggestion, history_sessions, with_reps
 from ..workouts.increments import weight_increment
 from ..workouts.naming import DEFAULT_ROTATION, GYM_SPLITS, SPLIT_BY_KEY
-from .run_plan import LOWER_BODY_SPLITS, apply_running_context, get_runs, load_score, plan_week, suggested_split_for
+from .run_plan import LOWER_BODY_SPLITS, apply_running_context, get_runs, load_score, plan_week
 
 LOOKBACK_WEEKS = 10
 
@@ -46,10 +48,67 @@ def _rotation_order(acts: List[Activity]) -> List[str]:
     )
 
 
+def _weekday_steps(anchor: date, day: date) -> int:
+    """How many rotation steps `day` is after `anchor`: one per weekday (Mon-Fri), at least one.
+    Weekends point to the same step as the following Monday."""
+    n = 0
+    d = anchor
+    while d < day:
+        d += timedelta(days=1)
+        if d.weekday() < 5:
+            n += 1
+    if day.weekday() >= 5:
+        n += 1
+    return max(n, 1)
+
+
+def cycle_split(rotation: List[str], anchor_split: Optional[str], anchor_date: Optional[date], day: date) -> Optional[str]:
+    """Split the rolling rotation suggests for `day`, counting from the last split trained."""
+    if not rotation:
+        return None
+    if anchor_split not in rotation or anchor_date is None:
+        return rotation[0]
+    return rotation[(rotation.index(anchor_split) + _weekday_steps(anchor_date, day)) % len(rotation)]
+
+
 def _image_for(db: Session, ex: Exercise) -> Optional[str]:
     from ..api.router import exercise_image  # local import to avoid a cycle
 
     return exercise_image(db, ex)
+
+
+ROTATION_KEY = "gym_rotation"
+
+
+def get_rotation(db: Session) -> List[str]:
+    """The user's split order (Settings); the default order when nothing valid is saved."""
+    row = db.get(AppMeta, ROTATION_KEY)
+    try:
+        saved = json.loads(row.value) if row and row.value else []
+    except ValueError:
+        saved = []
+    out: List[str] = []
+    for k in saved:
+        if k in DEFAULT_ROTATION and k not in out:
+            out.append(k)
+    return out or list(DEFAULT_ROTATION)
+
+
+def set_rotation(db: Session, keys: List[str]) -> List[str]:
+    clean: List[str] = []
+    for k in keys:
+        if k not in DEFAULT_ROTATION:
+            raise ValueError(f"Unknown split: {k}")
+        if k not in clean:
+            clean.append(k)
+    if not clean:
+        raise ValueError("The rotation needs at least one split")
+    row = db.get(AppMeta, ROTATION_KEY)
+    if row is None:
+        db.add(AppMeta(key=ROTATION_KEY, value=json.dumps(clean)))
+    else:
+        row.value = json.dumps(clean)
+    return clean
 
 
 def get_today_plan(db: Session, today: Optional[date] = None, split: Optional[str] = None) -> Dict[str, Any]:
@@ -67,7 +126,9 @@ def get_today_plan(db: Session, today: Optional[date] = None, split: Optional[st
         .all()
     )
 
-    rotation = _rotation_order(acts)
+    # Fixed order (chest -> legs -> back -> glutes -> shoulders): a predictable "what's next" even when days are
+    # skipped or swapped. (_rotation_order, the median-weekday order, is no longer used for the suggestion.)
+    rotation = get_rotation(db)
     this_week = [a for a in acts if a.start_time_local.date() >= monday]
     done_this_week: Dict[str, Activity] = {}
     for a in this_week:
@@ -81,20 +142,23 @@ def get_today_plan(db: Session, today: Optional[date] = None, split: Optional[st
             last_by_split[a.workout_split] = a
 
     pending = [k for k in rotation if k not in done_this_week]
+
+    # Rolling rotation: anchored on the last rotation split actually trained.
+    anchor = next((a for a in reversed(acts) if a.workout_split in rotation), None)
+    anchor_split = anchor.workout_split if anchor else None
+    anchor_date = anchor.start_time_local.date() if anchor else None
+
+    def cycle_for(d: date) -> Optional[str]:
+        return cycle_split(rotation, anchor_split, anchor_date, d)
+
     week = plan_week(
         db, today, rotation,
         {k: a.start_time_local.date() for k, a in done_this_week.items()},
         bool(done_today),
+        cycle_for=cycle_for,
     )
     runs = get_runs(db, today - timedelta(days=1), today + timedelta(days=2), today)
-    suggested = suggested_split_for(week, today)
-    if suggested is None and pending:
-        # Nothing placed today (trained already, weekend, or better on another day):
-        # still offer the pending split that suits today best.
-        from ..garmin.wellness import wellness_context
-
-        w_ctx = wellness_context(db, today)
-        suggested = min(pending, key=lambda k: (load_score(runs, today, k, w_ctx)["score"], rotation.index(k)))
+    suggested = cycle_for(today)  # already trained today -> the next one in the rotation
 
     splits_out = []
     for k in rotation:

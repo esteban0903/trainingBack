@@ -27,8 +27,19 @@ from ..analytics.progression import (
 from ..analytics.monthly_summary import get_monthly_calendar
 from ..analytics.weekly_summary import get_weekly_calendar
 from ..analytics.running_analytics import get_running_analytics
-from ..analytics.manual import CATEGORIES as MANUAL_CATEGORIES, to_full_dict as manual_to_dict
-from ..analytics.plan import get_today_plan
+from ..analytics.manual import (
+    CATEGORIES as MANUAL_CATEGORIES,
+    has_photo_expr,
+    manual_templates,
+    optimize_photos,
+    photo_ref_of,
+    prune_photos,
+    rename_template,
+    set_template_pinned,
+    store_photo,
+    to_full_dict as manual_to_dict,
+)
+from ..analytics.plan import get_rotation, get_today_plan, set_rotation
 from ..analytics.run_plan import RUN_KINDS, planned_run_dict, planned_runs_payload, replace_planned_runs
 from ..running.sessions import (
     delete_session,
@@ -54,7 +65,7 @@ from ..database.models import (
     StrengthWorkout,
     SyncLog,
 )
-from ..workouts.naming import split_meta
+from ..workouts.naming import GYM_SPLITS, split_meta
 from ..workouts.sets import (
     is_warmup,
     recompute_exercise_aggregates,
@@ -170,6 +181,8 @@ class ManualSessionPayload(BaseModel):
     duration_minutes: Optional[int] = Field(None, ge=0, le=600)
     photo_data: Optional[str] = None
     remove_photo: bool = False
+    # re-use the photo of an existing session without uploading it again
+    copy_photo_from: Optional[int] = None
 
 
 class PlannedRunItem(BaseModel):
@@ -880,13 +893,25 @@ def list_manual_sessions(
             q = q.filter(ManualSession.session_date <= datetime.strptime(end[:10], "%Y-%m-%d").date())
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
-    items = q.order_by(ManualSession.session_date.desc()).all()
+    items = (
+        q.add_columns(has_photo_expr().label("has_photo"))
+        .options(defer(ManualSession.photo_data))
+        .order_by(ManualSession.session_date.desc())
+        .all()
+    )
     out = []
-    for m in items:
-        d = manual_to_dict(m)
-        d["has_photo"] = bool(d.pop("photo_data"))
+    for m, has_photo in items:
+        d = manual_to_dict(m, include_photo=False)
+        d.pop("photo_data", None)
+        d["has_photo"] = bool(has_photo)
         out.append(d)
     return out
+
+
+@router.get("/manual-sessions/templates")
+def list_manual_templates(db: Session = Depends(get_db)):
+    """Distinct sessions already logged (same category + title) so they can be re-used in one tap."""
+    return manual_templates(db)
 
 
 @router.get("/manual-sessions/{session_id}")
@@ -907,7 +932,7 @@ def create_manual_session(payload: ManualSessionPayload, db: Session = Depends(g
         title=payload.title.strip(),
         description=(payload.description or "").strip() or None,
         duration_minutes=payload.duration_minutes,
-        photo_data=payload.photo_data,
+        photo_id=store_photo(db, payload.photo_data) if payload.photo_data else photo_ref_of(db, payload.copy_photo_from),
     )
     db.add(m)
     db.commit()
@@ -929,8 +954,16 @@ def update_manual_session(session_id: int, payload: ManualSessionPayload, db: Se
     m.duration_minutes = payload.duration_minutes
     if payload.remove_photo:
         m.photo_data = None
+        m.photo_id = None
     elif payload.photo_data:
-        m.photo_data = payload.photo_data
+        m.photo_id = store_photo(db, payload.photo_data)
+        m.photo_data = None
+    elif payload.copy_photo_from:
+        m.photo_id = photo_ref_of(db, payload.copy_photo_from) or m.photo_id
+        if m.photo_id:
+            m.photo_data = None
+    db.flush()
+    prune_photos(db)
     db.commit()
     db.refresh(m)
     return manual_to_dict(m)
@@ -942,8 +975,70 @@ def delete_manual_session(session_id: int, db: Session = Depends(get_db)):
     if not m:
         raise HTTPException(status_code=404, detail="Session not found")
     db.delete(m)
+    db.flush()
+    prune_photos(db)
     db.commit()
     return {"status": "DELETED", "id": session_id}
+
+
+class TemplateRef(BaseModel):
+    category: str
+    title: str
+
+
+class TemplateRename(TemplateRef):
+    new_title: str = Field(..., min_length=1, max_length=150)
+
+
+class TemplatePin(TemplateRef):
+    pinned: bool = True
+
+
+@router.put("/manual-sessions/templates/rename")
+def rename_manual_template(payload: TemplateRename, db: Session = Depends(get_db)):
+    n = rename_template(db, payload.category, payload.title, payload.new_title)
+    if n == 0:
+        raise HTTPException(status_code=404, detail="Saved session not found")
+    db.commit()
+    return {"renamed": n}
+
+
+@router.put("/manual-sessions/templates/pin")
+def pin_manual_template(payload: TemplatePin, db: Session = Depends(get_db)):
+    set_template_pinned(db, payload.category, payload.title, payload.pinned)
+    db.commit()
+    return {"pinned": payload.pinned}
+
+
+@router.post("/maintenance/optimize-photos")
+def maintenance_optimize_photos(db: Session = Depends(get_db)):
+    """Moves inline photos into the shared table so identical photos are stored only once."""
+    res = optimize_photos(db)
+    db.commit()
+    return res
+
+
+# --- Gym rotation order (Settings) ---
+class RotationPayload(BaseModel):
+    rotation: List[str] = Field(..., min_length=1, max_length=10)
+
+
+@router.get("/settings/rotation")
+def get_gym_rotation(db: Session = Depends(get_db)):
+    return {
+        "rotation": get_rotation(db),
+        "available": [{k: s[k] for k in ("key", "label", "short", "emoji")} for s in GYM_SPLITS],
+    }
+
+
+@router.put("/settings/rotation")
+def put_gym_rotation(payload: RotationPayload, db: Session = Depends(get_db)):
+    try:
+        rotation = set_rotation(db, payload.rotation)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    db.commit()
+    return {"rotation": rotation}
 
 
 # --- Maintenance: re-apply naming + warm-up detection to all history ---
