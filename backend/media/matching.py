@@ -52,6 +52,8 @@ PINNED: Dict[str, Tuple[str, str]] = {
     # the same exercises under their corrected names (rules.CANONICAL)
     "barbell back squat": ("exercisedb", "qXTaZnJ"),
     "barbell hip thrust": ("exercisedb", "qKBpF7I"),
+    "barbell hip thrust with bench": ("exercisedb", "qKBpF7I"),
+    "barbell hip thrust on floor": ("exercisedb", "qKBpF7I"),
     "dumbbell side lunge": ("exercisedb", "GWoKnIm"),
     "dumbbell lunge": ("exercisedb", "RRWFUcw"),
     "dumbbell step up": ("exercisedb", "aXtJhlg"),
@@ -69,7 +71,7 @@ STOP = {"the", "a", "an", "with", "on", "of", "and", "to", "for", "attachment", 
 
 # word -> canonical word
 SYNONYMS = {
-    "pressdown": "pushdown", "pressdowns": "pushdown", "pushdowns": "pushdown",
+    "pulldown": "pull down", "pulldowns": "pull down", "pressdown": "pushdown", "pressdowns": "pushdown", "pushdowns": "pushdown",
     "flye": "fly", "flyes": "fly", "flys": "fly", "flies": "fly",
     "lever": "machine", "leverage": "machine",
     "dumbbells": "dumbbell", "db": "dumbbell",

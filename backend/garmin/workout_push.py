@@ -214,6 +214,181 @@ def apply_plan(workout: Dict[str, Any], exercises: List[Dict[str, Any]], descrip
     }
 
 
+# ---------------- Edits made in the app before sending ----------------
+
+STEP_IDS = {"warmup": 1, "cooldown": 2, "interval": 3, "recovery": 4, "rest": 5, "repeat": 6}
+DEFAULT_REST_S = 90.0
+
+
+def _raw_of(step: Dict[str, Any]) -> str:
+    return (step.get("exerciseName") or step.get("category") or "").upper()
+
+
+def _step_key(step: Dict[str, Any], workout_name: str, raw_max: Dict[str, float]) -> str:
+    raw = _raw_of(step)
+    return resolve_exercise_info(raw, step.get("category") or "", workout_name, best_weight_lb=raw_max.get(raw, 0.0))[0]
+
+
+def _prune(steps: List[Dict[str, Any]], drop) -> List[Dict[str, Any]]:
+    """Removes exercise steps for which drop(step) is true (and the rest right after them, and emptied groups)."""
+    out: List[Dict[str, Any]] = []
+    just_dropped = False
+    for s in steps:
+        if s.get("type") == "RepeatGroupDTO":
+            kids = _prune(s.get("workoutSteps") or [], drop)
+            if not any(_is_exercise(k) for k, _ in _exec_steps(kids)):
+                just_dropped = True
+                continue
+            s["workoutSteps"] = kids
+            out.append(s)
+            just_dropped = False
+        elif _is_exercise(s) and drop(s):
+            just_dropped = True
+        elif just_dropped and (s.get("stepType") or {}).get("stepTypeKey") == "rest":
+            just_dropped = False  # the rest that followed the removed exercise
+        else:
+            out.append(s)
+            just_dropped = False
+    return out
+
+
+def _renumber(workout: Dict[str, Any]) -> None:
+    n = 0
+
+    def walk(steps: List[Dict[str, Any]]) -> None:
+        nonlocal n
+        for s in steps:
+            n += 1
+            s["stepOrder"] = n
+            if s.get("type") == "RepeatGroupDTO":
+                walk(s.get("workoutSteps") or [])
+
+    for seg in workout.get("workoutSegments") or []:
+        walk(seg.get("workoutSteps") or [])
+
+
+def _find_rest(workout: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def walk(steps):
+        for s in steps:
+            if s.get("type") == "RepeatGroupDTO":
+                r = walk(s.get("workoutSteps") or [])
+                if r:
+                    return r
+            elif (s.get("stepType") or {}).get("stepTypeKey") == "rest":
+                return s
+        return None
+
+    for seg in workout.get("workoutSegments") or []:
+        r = walk(seg.get("workoutSteps") or [])
+        if r:
+            return r
+    return None
+
+
+def _new_group(workout: Dict[str, Any], category: str, exercise: str, sets: int, reps: int, weight_lb: float, note: str) -> Dict[str, Any]:
+    interval: Dict[str, Any] = {
+        "type": "ExecutableStepDTO", "stepOrder": 0, "childStepId": 1,
+        "stepType": {"stepTypeId": STEP_IDS["interval"], "stepTypeKey": "interval"},
+        "endCondition": {"conditionTypeId": 10, "conditionTypeKey": "reps"},
+        "endConditionValue": float(reps),
+        "category": category, "exerciseName": exercise,
+        "description": note[:NOTE_MAX_CHARS],
+    }
+    if weight_lb > 0:
+        interval["weightValue"] = float(weight_lb)
+        interval["weightUnit"] = dict(POUND_UNIT)
+    tpl_rest = _find_rest(workout)
+    rest = copy.deepcopy(tpl_rest) if tpl_rest else {
+        "type": "ExecutableStepDTO", "stepOrder": 0,
+        "stepType": {"stepTypeId": STEP_IDS["rest"], "stepTypeKey": "rest"},
+        "endCondition": {"conditionTypeId": 2, "conditionTypeKey": "time"},
+        "endConditionValue": DEFAULT_REST_S,
+    }
+    for k in ("stepId", "category", "exerciseName", "weightValue", "weightUnit", "description"):
+        rest.pop(k, None)
+    rest["childStepId"] = 1
+    return {
+        "type": "RepeatGroupDTO", "stepOrder": 0, "childStepId": 1,
+        "stepType": {"stepTypeId": STEP_IDS["repeat"], "stepTypeKey": "repeat"},
+        "numberOfIterations": int(sets), "endConditionValue": float(sets),
+        "endCondition": {"conditionTypeId": 7, "conditionTypeKey": "iterations"},
+        "skipLastRestStep": False, "smartRepeat": False,
+        "workoutSteps": [interval, rest],
+    }
+
+
+def apply_overrides(workout: Dict[str, Any], overrides: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    Edits the user made in the app, applied on top of the plan:
+      remove: [exercise_key]                      -> exercise taken out of the routine
+      edit:   {exercise_key: {sets, reps, weight}} -> its working sets (weight in lb)
+      add:    [{category, exercise, sets, reps, weight}] -> new exercise at the end
+    """
+    result: Dict[str, Any] = {"removed": [], "edited": [], "added": [], "warnings": []}
+    if not overrides:
+        return result
+    name = workout.get("workoutName") or ""
+    raw_max: Dict[str, float] = {}
+    for s, _ in _all_steps(workout):
+        if _is_exercise(s):
+            raw_max[_raw_of(s)] = max(raw_max.get(_raw_of(s), 0.0), _weight_lb(s) or 0.0)
+
+    remove = set(overrides.get("remove") or [])
+    if remove:
+        present = {_step_key(s, name, raw_max) for s, _ in _all_steps(workout) if _is_exercise(s)}
+        for seg in workout.get("workoutSegments") or []:
+            seg["workoutSteps"] = _prune(seg.get("workoutSteps") or [], lambda st: _step_key(st, name, raw_max) in remove)
+        result["removed"] = sorted(remove & present)
+        result["warnings"] += [f"{k} was not in the Garmin workout" for k in sorted(remove - present)]
+
+    for key, vals in (overrides.get("edit") or {}).items():
+        if key in remove:
+            continue
+        items = [(s, p) for s, p in _all_steps(workout) if _is_exercise(s) and _step_key(s, name, raw_max) == key]
+        top = max([(_weight_lb(s) or 0.0) for s, _ in items] or [0.0])
+        working = [
+            (s, p) for s, p in items
+            if (s.get("stepType") or {}).get("stepTypeKey") == "interval" and (_weight_lb(s) or 0.0) >= top - 0.5
+        ]
+        if not working:
+            result["warnings"].append(f"{key}: not found in the Garmin workout, nothing edited")
+            continue
+        weight, reps, sets = vals.get("weight"), vals.get("reps"), vals.get("sets")
+        for s, _ in working:
+            if weight is not None and float(weight) > 0:
+                s["weightValue"] = float(weight)
+                s["weightUnit"] = dict(POUND_UNIT)
+            if reps and (s.get("endCondition") or {}).get("conditionTypeKey") == "reps":
+                s["endConditionValue"] = float(reps)
+        if sets:
+            group = working[0][1]
+            if group is not None and group.get("numberOfIterations"):
+                group["numberOfIterations"] = int(sets)
+                group["endConditionValue"] = float(sets)
+            else:
+                result["warnings"].append(f"{key}: sets are separate steps in your Garmin workout, kept as built")
+        result["edited"].append(key)
+
+    for item in overrides.get("add") or []:
+        cat, ex = item.get("category") or "", item.get("exercise") or ""
+        if not cat or not ex:
+            continue
+        sets = max(1, min(int(item.get("sets") or 3), 12))
+        reps = max(1, min(int(item.get("reps") or 10), 100))
+        weight = float(item.get("weight") or 0.0)
+        note = f"{sets}x{reps}" + (f" @ {weight:g} lb" if weight > 0 else " BW") + " | added in app"
+        group = _new_group(workout, cat, ex, sets, reps, weight, note)
+        segs = workout.get("workoutSegments") or []
+        if not segs:
+            result["warnings"].append("workout has no segments, could not add exercises")
+            break
+        segs[0].setdefault("workoutSteps", []).append(group)
+        result["added"].append(f"{cat}|{ex}")
+
+    _renumber(workout)
+    return result
+
+
 # ---------------- Orchestration ----------------
 
 def _scheduled_on(client, workout_id: int, day: date) -> Optional[int]:
@@ -235,6 +410,7 @@ def push_session(
     target_date: date,
     split: Optional[str] = None,
     dry_run: bool = False,
+    overrides: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Updates the Garmin workout of the gym session planned for `target_date`
@@ -268,6 +444,10 @@ def push_session(
     if load.get("notes"):
         desc += f" - {load['label']}: {', '.join(load['notes'])}"
     summary = apply_plan(workout, session_plan["exercises"], desc)
+    if overrides:
+        summary["edits"] = apply_overrides(workout, overrides)
+        desc += " (edited in app)"
+        workout["description"] = desc[:500]
 
     log = GarminWorkoutPush(
         target_date=target_date,

@@ -65,7 +65,10 @@ from ..database.models import (
     StrengthWorkout,
     SyncLog,
 )
+from ..workouts import library
+from ..workouts.catalog import get_or_create_exercise
 from ..workouts.naming import GYM_SPLITS, split_meta
+from ..workouts.rules import resolve_exercise_info
 from ..workouts.sets import (
     is_warmup,
     recompute_exercise_aggregates,
@@ -210,6 +213,7 @@ class WorkoutPushRequest(BaseModel):
     date: Optional[_Date] = None
     split: Optional[str] = None
     dry_run: bool = False
+    overrides: Optional[Dict[str, Any]] = None  # edits made in the app: {remove, edit, add}
 
 
 # --- Status and Sync Endpoints ---
@@ -813,9 +817,66 @@ def push_workout_to_garmin(payload: WorkoutPushRequest = WorkoutPushRequest(), d
         raise HTTPException(status_code=400, detail="Not available in mock mode")
     target = payload.date or (local_today() + timedelta(days=1))
     try:
-        return push_session(db, garmin_service._get_client(), target, payload.split, payload.dry_run)
+        return push_session(db, garmin_service._get_client(), target, payload.split, payload.dry_run, payload.overrides)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+LIBRARY_TO_APP_GROUP = {"Glutes": "Legs", "Cardio": "Other", "Full body": "Other"}
+
+
+# --- Garmin exercise library (search in ES/EN, filter by muscle group, demo loaded on add) ---
+class LibraryAddPayload(BaseModel):
+    category: str
+    exercise: str
+
+
+@router.get("/exercise-library/search")
+def library_search(
+    q: str = Query("", max_length=80),
+    group: Optional[str] = Query(None, max_length=20),
+    limit: int = Query(60, ge=1, le=200),
+    db: Session = Depends(get_db),
+):
+    return {"groups": library.GROUPS, "results": library.search(db, q, group, limit), "status": library.match_status(db)}
+
+
+@router.get("/exercise-library/status")
+def library_status(db: Session = Depends(get_db)):
+    return library.match_status(db)
+
+
+@router.post("/exercise-library/match")
+def library_match(budget: float = Query(8.0, ge=1, le=20), reset: bool = False, db: Session = Depends(get_db)):
+    """Precomputes the Garmin exercise -> demo matches (resumable: call again until remaining is 0)."""
+    return library.compute_matches(db, budget_s=budget, reset=reset)
+
+
+@router.post("/exercise-library/media")
+def library_media(payload: LibraryAddPayload, db: Session = Depends(get_db)):
+    """The exercise was added to a routine: now (and only now) create it and load its demo."""
+    entry = library.by_key().get(library.key_of(payload.category, payload.exercise))
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Unknown Garmin exercise")
+    key, display, group = resolve_exercise_info(payload.exercise, payload.category)
+    ex = get_or_create_exercise(db, key, payload.category, entry["name"], LIBRARY_TO_APP_GROUP.get(entry["group"], entry["group"]))
+    stored = library.stored_match(db, entry["key"])
+    row = None
+    if stored is not None:
+        try:
+            from ..media.service import _catalog_entry, _get_row, _store
+            cat = _catalog_entry(db, stored.source, stored.external_id)
+            row = _get_row(db, ex)
+            if cat is not None and cat.media_url and not (row.status == "OK" or row.locked):
+                _store(row, cat, stored.score)
+                db.commit()
+        except Exception:
+            db.rollback()
+            row = None
+    if row is None or row.status != "OK":
+        row = ensure_media(db, ex)
+    invalidate_versions()
+    return {"exercise_id": ex.id, "name": ex.display_name, "image_url": exercise_image(db, ex), "media": media_info(row)}
 
 
 @router.get("/garmin/workouts/pushes")

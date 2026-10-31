@@ -308,6 +308,22 @@ class MediaCatalog(Base):
     details_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # muscles, equipment, steps
 
 
+class GarminExerciseMatch(Base):
+    """
+    Precomputed link between a Garmin exercise (category|exercise key) and its demo in the media catalog.
+    A row with source NULL means "looked, nothing good": it is not searched again.
+    """
+    __tablename__ = "garmin_exercise_matches"
+
+    garmin_key: Mapped[str] = mapped_column(String(150), primary_key=True)
+    source: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    external_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    media_name: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    how: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)  # pinned | auto | none
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
 class DailyWellness(Base):
     """Garmin's daily recovery picture (fetched on each sync): used to adjust gym loads."""
     __tablename__ = "daily_wellness"
