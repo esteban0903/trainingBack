@@ -127,3 +127,21 @@ def test_common_names_find_garmin_names(test_db):
     assert any("lat pull-down" in n for n in names("jalon al pecho"))
     assert any("lat pull-down" in n for n in names("lat pulldown"))
     assert any("romanian deadlift" in n for n in names("rdl"))
+
+
+def test_media_versions_work_right_after_boot(test_db, monkeypatch):
+    """A fresh serverless VM has a tiny monotonic clock: the cache must not look 'fresh' before it was ever loaded."""
+    import time as _time
+
+    from backend.database.models import Exercise, ExerciseMedia
+    from backend.media import service
+
+    ex = Exercise(name="MILITARY_PRESS", display_name="Military Press", default_category="SHOULDER_PRESS")
+    test_db.add(ex)
+    test_db.flush()
+    test_db.add(ExerciseMedia(exercise_id=ex.id, status="OK", data=b"x"))
+    test_db.commit()
+    service.invalidate_versions()
+    monkeypatch.setattr(_time, "monotonic", lambda: 5.0)
+    assert ex.id in service.media_versions(test_db)
+    service.invalidate_versions()

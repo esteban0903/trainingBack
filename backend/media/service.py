@@ -129,11 +129,11 @@ def refresh_catalog(db: Session, deadline: float, reset: bool = False) -> Dict[s
     return status
 
 
-_catalog_cache: Dict[str, Any] = {"at": 0.0, "rows": None}
+_catalog_cache: Dict[str, Any] = {"at": None, "rows": None}
 
 
 def _invalidate_catalog_cache() -> None:
-    _catalog_cache.update(at=0.0, rows=None)
+    _catalog_cache.update(at=None, rows=None)
 
 
 def _catalog_rows(db: Session) -> Dict[str, List[Tuple[str, str, str]]]:
@@ -399,12 +399,12 @@ def fill_missing_media(db: Session, max_items: int = 8, time_budget_s: float = 8
 
 
 # ------------------------------------------------------------------ read helpers
-_version_cache: Dict[str, Any] = {"at": 0.0, "map": {}}
+_version_cache: Dict[str, Any] = {"at": None, "map": {}}  # at=None: never loaded (a fresh serverless VM has a tiny monotonic clock)
 
 
 def media_versions(db: Session, max_age_s: float = 60.0) -> Dict[int, int]:
     """exercise_id -> version (timestamp) for exercises with stored media. Cached ~1 min per process."""
-    if time.monotonic() - _version_cache["at"] < max_age_s:
+    if _version_cache["at"] is not None and time.monotonic() - _version_cache["at"] < max_age_s:
         return _version_cache["map"]
     rows = (
         db.query(ExerciseMedia.exercise_id, ExerciseMedia.updated_at)
@@ -417,7 +417,7 @@ def media_versions(db: Session, max_age_s: float = 60.0) -> Dict[int, int]:
 
 
 def invalidate_versions() -> None:
-    _version_cache["at"] = 0.0
+    _version_cache["at"] = None
 
 
 def media_path(exercise_id: int, version: int) -> str:
