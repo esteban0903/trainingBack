@@ -260,3 +260,30 @@ def test_garmin_failure_keeps_the_session(db):
     with pytest.raises(RuntimeError):
         rs.delete_session(db, Down(), date(2026, 10, 28))
     assert db.query(PlannedRun).filter_by(run_date=date(2026, 10, 28)).first() is not None
+
+
+# ------------------------------------------------------------------ edit / move
+def test_session_text_round_trip():
+    from backend.running.workout_text import session_text
+    for s in parse_week(WEEK, TODAY):
+        d = session_to_dict(s)
+        again = session_to_dict(parse_week(session_text(d), TODAY)[0])
+        assert again["steps"] == d["steps"] and again["date"] == d["date"] and again["title"] == d["title"]
+
+
+def test_edit_distance_resends_and_move_reschedules(db):
+    g = FakeGarmin()
+    g.unscheduled = []
+    rs.save_sessions(db, WEEK, TODAY)
+    rs.send_session(db, g, date(2026, 10, 29))
+    text = rs.session_edit_text(db, date(2026, 10, 29))
+    assert "Correr 40 min" in text
+    row = rs.update_session(db, g, date(2026, 10, 29), text.replace("40 min", "25 min"), TODAY)
+    assert json.loads(row.workout_json)["steps"][0]["value"] == 25 * 60
+    assert len(g.updated) == 1 and row.sent_at is not None  # it was on the watch -> updated there
+    moved = rs.move_session(db, g, date(2026, 10, 29), date(2026, 10, 30), TODAY)
+    assert moved.run_date == date(2026, 10, 30) and g.unscheduled and g.scheduled[-1][1] == "2026-10-30"
+    with pytest.raises(ValueError):  # Sunday 2/11 already has a run
+        rs.move_session(db, g, date(2026, 10, 30), date(2026, 11, 2), TODAY)
+    with pytest.raises(ValueError):
+        rs.update_session(db, g, date(2026, 10, 30), WEEK, TODAY)  # more than one session

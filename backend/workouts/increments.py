@@ -22,3 +22,29 @@ TEN_LB_EXERCISES = {
 
 def weight_increment(exercise_key: str) -> float:
     return 10.0 if (exercise_key or "").upper() in TEN_LB_EXERCISES else DEFAULT_INCREMENT_LB
+
+
+# Barbell lifts can't go below the empty Olympic bar (45 lb).
+BAR_LB = 45.0
+MIN_WEIGHT_LB = {
+    "BARBELL_BENCH_PRESS": BAR_LB,
+    "BARBELL_SIFF_SQUAT": BAR_LB,        # barbell back squat
+    "BARBELL_DEADLIFT": BAR_LB,
+    "DUMBBELL_REVERSE_LUNGE_TO_HIGH_KNEE_AND_PRESS": BAR_LB,  # lunges done with the bar
+    "GLUTE_BRIDGE": BAR_LB,              # barbell hip thrust
+}
+
+
+def min_weight(exercise_key: str) -> float:
+    return MIN_WEIGHT_LB.get((exercise_key or "").upper(), 0.0)
+
+
+def step_drop(weight: float, pct: float, inc: float) -> float:
+    """
+    A cut of about `pct` of `weight`, in whole steps of the exercise's increment (5 or 10 lb),
+    at least one step. E.g. 250 lb, 10%, 10 lb steps -> 25 lb -> 3 steps -> 30 lb.
+    """
+    if weight <= 0 or inc <= 0:
+        return 0.0
+    steps = max(1, int(weight * pct / inc + 0.5))
+    return steps * inc

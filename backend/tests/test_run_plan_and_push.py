@@ -56,7 +56,7 @@ def test_falling_reps_trigger_deload_but_flat_reps_do_not():
                 _s("2026-10-05", 100, [10, 10, 8])]
     sug = build_suggestion(sessions, 5)
     assert sug["action"] == "DELOAD"
-    assert sug["suggested_weight"] == 95
+    assert sug["suggested_weight"] == 90  # ~10% back, in whole 5 lb steps
 
     flat = [_s("2026-10-19", 25, [10, 10, 10, 10]), _s("2026-10-12", 25, [10, 10, 10, 10]),
             _s("2026-10-05", 25, [10, 10, 10, 10])]
@@ -181,7 +181,8 @@ def test_apply_plan_updates_only_working_sets():
     ramp, work, calf = steps[0]["workoutSteps"][0], steps[1]["workoutSteps"][0], steps[2]["workoutSteps"][0]
     assert ramp["weightValue"] == 90.0 and ramp["description"] is None
     assert work["weightValue"] == 240.0 and work["endConditionValue"] == 10.0
-    assert "4x8-10 @ 240 lb" in work["description"] and "UP +10 lb" in work["description"]
+    assert work["description"] == "Hoy 240: 10-9-8-8 | Antes 230: 12-12-12-12 | +10 lb"
+    assert calf["description"] == "Hoy 170: 12-12-11-11 | Antes 170: 12-12-10-10 | +1 rep"
     assert calf["weightUnit"]["unitKey"] == "pound" and calf["weightValue"] == 170.0
     assert out["unmatched_in_workout"] == ["PLANK"]
     assert {c["exercise_key"] for c in out["changes"]} == {"LEG_PRESS", "SEATED_CALF_EXTENSION"}
@@ -195,5 +196,33 @@ def test_note_keeps_workout_weight_when_history_has_none():
     out = apply_plan(workout, [_plan_ex("GLUTE_KICKBACK", "Glute Kickback", 0, [10, 10, 10, 10], 0.0, "11", "ADD_REPS")])
     step = workout["workoutSegments"][0]["workoutSteps"][0]["workoutSteps"][0]
     assert step["weightValue"] == 110.0
-    assert step["description"].startswith("4x11 @ 110 lb")
+    assert step["description"].startswith("Hoy 110: 11-11-11-11")
     assert out["changes"][0]["to_weight"] == 110.0
+
+
+# ------------------------------------------------------------------ set-by-set notes
+def test_set_plan_keeps_drop_sets_and_note_fits_the_watch():
+    from backend.garmin.workout_push import NOTE_MAX_CHARS, _note
+    from backend.recommendations.engine import build_set_plan
+    last = {"weight": 130, "reps_at_top": [12, 12, 12],
+            "sets": [{"weight": 130, "reps": 12}, {"weight": 130, "reps": 12}, {"weight": 130, "reps": 12},
+                     {"weight": 120, "reps": 10}]}
+    sug = {"action": "INCREASE_WEIGHT", "suggested_weight": 140.0, "suggested_sets": 4, "suggested_reps": "9-12",
+           "increment": 10.0}
+    plan = build_set_plan(sug, last)
+    assert plan == [{"weight": 140.0, "reps": 12}, {"weight": 140.0, "reps": 11}, {"weight": 140.0, "reps": 10},
+                    {"weight": 130.0, "reps": 9}]
+    note = _note({"suggestion": {**sug, "set_plan": plan}, "last": last})
+    assert note == "Hoy 140: 12-11-10, 130: 9 | Antes 130: 12-12-12, 120: 10 | +10 lb"
+    assert len(note) <= NOTE_MAX_CHARS
+
+
+def test_note_for_skip_and_injury():
+    from backend.garmin.workout_push import _note
+    skip = {"suggestion": {"action": "SKIP", "suggested_weight": 0, "suggested_sets": 3, "suggested_reps": "8",
+                           "injury_adjustment": {"label": "Elbow crease (left)"}}, "last": {"weight": 55, "reps_at_top": [10]}}
+    assert _note(skip).startswith("SALTAR hoy - lesion")
+    inj = {"suggestion": {"action": "DELOAD", "suggested_weight": 110.0, "suggested_sets": 3, "suggested_reps": "6-8",
+                          "increment": 10.0, "injury_adjustment": {"label": "x"}},
+           "last": {"weight": 130, "reps_at_top": [8, 8, 6]}}
+    assert _note(inj) == "Hoy 110: 8-7-6 | Antes 130: 8-8-6 | lesion -20 lb"

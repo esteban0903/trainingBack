@@ -23,6 +23,7 @@ from .models import (
     Base,
     Exercise,
     ExerciseMetadata,
+    PlannedRun,
     StrengthExercise,
     StrengthWorkout,
 )
@@ -58,10 +59,12 @@ NEW_COLUMNS: Dict[str, List[Tuple[str, str]]] = {
         ("body_battery_wake", "INTEGER"),
         ("body_battery_high", "INTEGER"),
         ("stress_avg", "INTEGER"),
+        ("acwr_percent", "INTEGER"),
+        ("acwr_feedback", "VARCHAR(30)"),
     ],
 }
 
-DATA_VERSION = 2
+DATA_VERSION = 3
 
 MUSCLE_GROUP_MAP = {
     "pecho": "Chest",
@@ -193,6 +196,29 @@ def migrate_data_v2(db: Session) -> Dict[str, int]:
     return {"renamed": renamed, "regrouped": regrouped}
 
 
+def migrate_data_v3(db: Session) -> Dict[str, int]:
+    """
+    v3: pasted sessions titled "Carrera ..." (Spanish for "run") were saved as races, which made
+    every leg day look like race week and kept cutting the loads. Re-infer their kind; runs the
+    user marked as a race by hand (no pasted session) or titled as a real race stay as they are.
+    """
+    import json as _json
+
+    from ..running.workout_text import kind_from_saved
+
+    fixed = 0
+    for row in db.query(PlannedRun).filter(PlannedRun.kind == "race", PlannedRun.workout_json.isnot(None)).all():
+        try:
+            workout = _json.loads(row.workout_json)
+        except ValueError:
+            continue
+        kind = kind_from_saved(row.title, workout)
+        if kind != row.kind:
+            row.kind = kind
+            fixed += 1
+    return {"planned_runs_fixed": fixed}
+
+
 def ensure_schema(engine: Engine, session_factory) -> None:
     Base.metadata.create_all(bind=engine)
     _add_missing_columns(engine)
@@ -211,6 +237,12 @@ def ensure_schema(engine: Engine, session_factory) -> None:
             _set_meta(db, "data_version", "2")
             db.commit()
             logger.info(f"Data migration v2 applied: {stats}")
+            current = 2
+        if current < 3:
+            stats = migrate_data_v3(db)
+            _set_meta(db, "data_version", "3")
+            db.commit()
+            logger.info(f"Data migration v3 applied: {stats}")
     except Exception:
         db.rollback()
         raise

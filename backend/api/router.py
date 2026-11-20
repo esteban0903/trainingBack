@@ -39,7 +39,7 @@ from ..analytics.manual import (
     store_photo,
     to_full_dict as manual_to_dict,
 )
-from ..analytics.plan import get_rotation, get_today_plan, set_rotation
+from ..analytics.plan import WEEKDAY_NAMES, get_rotation, get_schedule, get_today_plan, set_rotation, set_schedule
 from ..analytics.run_plan import RUN_KINDS, planned_run_dict, planned_runs_payload, replace_planned_runs
 from ..running.sessions import (
     delete_session,
@@ -269,8 +269,10 @@ def trigger_sync_get(
     authorization: Optional[str] = Header(None),
     db: Session = Depends(get_db)
 ):
-    """Cron-compatible GET endpoint for automated daily synchronization (e.g. Vercel Cron).
-    After syncing, tomorrow's gym workout is updated in Garmin and scheduled (GARMIN_AUTO_PUSH=false disables it)."""
+    """Cron-compatible GET endpoint for the daily synchronization (Vercel Cron, once a day in the morning:
+    8:00 Mon-Fri, 9:00 Sat-Sun, Bogota time). It brings the new activities and last night's recovery data
+    (sleep, HRV, Body Battery, Training Readiness), then TODAY's gym workout is recalculated with them and
+    sent to Garmin (GARMIN_AUTO_PUSH=false disables it). Planned runs of the coming days are already stored."""
     _check_cron_secret(authorization)
     try:
         res = garmin_service.sync_activities(
@@ -285,10 +287,28 @@ def trigger_sync_get(
     res["metrics_backfill"] = _backfill_once_safely(db)
     if os.getenv("GARMIN_AUTO_PUSH", "true").lower() in ("true", "1", "yes") and not garmin_service.mock_mode:
         try:
-            res["workout_push"] = push_session(db, garmin_service._get_client(), local_today() + timedelta(days=1))
+            res["workout_push"] = push_session(db, garmin_service._get_client(), local_today())
         except Exception as e:
             res["workout_push"] = {"status": "FAILED", "message": str(e)}
+    res["run_push"] = _push_today_run_safely(db)
     return res
+
+
+def _push_today_run_safely(db: Session) -> Dict[str, Any]:
+    """Morning sync: today's pasted run goes to the watch again with targets from last night's recovery."""
+    from ..running.targets import get_enabled
+
+    if garmin_service.mock_mode or not get_enabled(db):
+        return {"status": "SKIPPED"}
+    row = db.query(PlannedRun).filter(PlannedRun.run_date == local_today()).first()
+    if row is None or not row.workout_json:
+        return {"status": "SKIPPED", "message": "No pasted run today"}
+    try:
+        sent = send_session(db, garmin_service._get_client(), local_today())
+        return {"status": "OK" if not sent.send_error else "FAILED", "message": sent.send_error}
+    except Exception as e:
+        db.rollback()
+        return {"status": "FAILED", "message": str(e)}
 
 
 # --- Calendar Views (Week & Month) ---
@@ -785,6 +805,52 @@ def send_running_session(run_date: date, db: Session = Depends(get_db)):
     return planned_run_dict(row)
 
 
+class RunEditRequest(BaseModel):
+    text: str = Field(..., min_length=3, max_length=4000)
+    send: Optional[bool] = None
+
+
+class RunMoveRequest(BaseModel):
+    to: _Date
+
+
+@router.get("/running/sessions/{run_date}/text")
+def running_session_text(run_date: date, db: Session = Depends(get_db)):
+    """The saved session as editable text (same format as when pasting)."""
+    from ..running.sessions import session_edit_text
+
+    try:
+        return {"text": session_edit_text(db, run_date)}
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@router.put("/running/sessions/{run_date}")
+def edit_running_session(run_date: date, payload: RunEditRequest, db: Session = Depends(get_db)):
+    """Edits a saved session (steps, distance, title or date); re-sends it if it was on the watch."""
+    from ..running.sessions import update_session
+
+    client = None if garmin_service.mock_mode else garmin_service._get_client()
+    try:
+        row = update_session(db, client, run_date, payload.text, local_today(), payload.send)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return planned_run_dict(row)
+
+
+@router.post("/running/sessions/{run_date}/move")
+def move_running_session(run_date: date, payload: RunMoveRequest, db: Session = Depends(get_db)):
+    """Moves the run to another day (also on the watch calendar)."""
+    from ..running.sessions import move_session
+
+    client = None if garmin_service.mock_mode else garmin_service._get_client()
+    try:
+        row = move_session(db, client, run_date, payload.to, local_today())
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return planned_run_dict(row)
+
+
 @router.delete("/running/sessions/{run_date}")
 def delete_running_session(run_date: date, db: Session = Depends(get_db)):
     """Deletes that day's run from the plan, the Garmin calendar and the watch."""
@@ -1084,6 +1150,30 @@ class RotationPayload(BaseModel):
     rotation: List[str] = Field(..., min_length=1, max_length=10)
 
 
+# --- Fixed training week (Settings): Monday..Sunday -> split or rest ---
+class SchedulePayload(BaseModel):
+    schedule: Optional[List[Optional[str]]] = Field(None, description="7 entries, Monday..Sunday; null = rest")
+
+
+@router.get("/settings/schedule")
+def get_week_schedule(db: Session = Depends(get_db)):
+    return {
+        "schedule": get_schedule(db),
+        "weekdays": WEEKDAY_NAMES,
+        "available": [{k: s[k] for k in ("key", "label", "short", "emoji")} for s in GYM_SPLITS],
+    }
+
+
+@router.put("/settings/schedule")
+def put_week_schedule(payload: SchedulePayload, db: Session = Depends(get_db)):
+    try:
+        saved = set_schedule(db, payload.schedule)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    db.commit()
+    return {"schedule": saved}
+
+
 @router.get("/settings/rotation")
 def get_gym_rotation(db: Session = Depends(get_db)):
     return {
@@ -1266,3 +1356,143 @@ def media_status(db: Session = Depends(get_db)):
             "message": r.message if r else None,
         })
     return {"catalog": catalog_status(db), "exercises": out}
+
+
+# --- Injuries: body map, phased return plan, check-ins ---
+class InjuryPayload(BaseModel):
+    zone: str
+    side: Optional[str] = None
+    pain_type: str
+    severity: str
+    note: Optional[str] = Field(None, max_length=300)
+    started_on: Optional[_Date] = None  # when it started, if it is logged late
+
+
+class InjuryCheckinPayload(BaseModel):
+    answer: str
+    note: Optional[str] = Field(None, max_length=300)
+
+
+@router.get("/injuries/catalog")
+def injuries_catalog():
+    from ..injuries.protocol import catalog_payload
+
+    return catalog_payload()
+
+
+@router.get("/injuries")
+def list_injuries(db: Session = Depends(get_db)):
+    from ..injuries.protocol import injuries_payload
+
+    return injuries_payload(db, local_today())
+
+
+def _injury_or_404(db: Session, injury_id: int):
+    from ..database.models import Injury
+
+    inj = db.get(Injury, injury_id)
+    if inj is None:
+        raise HTTPException(status_code=404, detail="Injury not found")
+    return inj
+
+
+@router.post("/injuries")
+def create_injury_endpoint(payload: InjuryPayload, db: Session = Depends(get_db)):
+    from ..injuries.protocol import create_injury, injuries_payload, injury_dict
+
+    try:
+        inj = create_injury(db, payload.zone, payload.side, payload.pain_type, payload.severity, local_today(),
+                            payload.note, payload.started_on)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    db.commit()
+    data = injuries_payload(db, local_today())
+    return next((i for i in data["active"] if i["id"] == inj.id), injury_dict(inj, local_today()))
+
+
+@router.post("/injuries/{injury_id}/checkin")
+def injury_checkin_endpoint(injury_id: int, payload: InjuryCheckinPayload, db: Session = Depends(get_db)):
+    from ..injuries.protocol import checkin, injuries_payload
+
+    inj = _injury_or_404(db, injury_id)
+    try:
+        checkin(db, inj, payload.answer, local_today(), payload.note)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    db.commit()
+    return injuries_payload(db, local_today())
+
+
+@router.post("/injuries/{injury_id}/resolve")
+def resolve_injury_endpoint(injury_id: int, db: Session = Depends(get_db)):
+    from ..injuries.protocol import injuries_payload
+
+    inj = _injury_or_404(db, injury_id)
+    inj.status, inj.resolved_on, inj.next_checkin = "resolved", local_today(), None
+    db.commit()
+    return injuries_payload(db, local_today())
+
+
+@router.delete("/injuries/{injury_id}")
+def delete_injury_endpoint(injury_id: int, db: Session = Depends(get_db)):
+    from ..injuries.protocol import injuries_payload
+
+    db.delete(_injury_or_404(db, injury_id))
+    db.commit()
+    return injuries_payload(db, local_today())
+
+
+
+# --- Heart-rate / pace targets for runs (while he plans his own runs) ---
+class RunTargetSettings(BaseModel):
+    enabled: Optional[bool] = None
+    pattern: Optional[Dict[str, Optional[str]]] = Field(None, description="weekday 0=Mon..6=Sun -> easy|long|tempo|intervals|recovery|null")
+
+
+@router.get("/settings/run-targets")
+def get_run_target_settings(db: Session = Depends(get_db)):
+    from ..running.targets import RUN_TYPES, get_enabled, get_pattern
+
+    return {"enabled": get_enabled(db), "pattern": {str(k): v for k, v in get_pattern(db).items()}, "types": list(RUN_TYPES)}
+
+
+@router.put("/settings/run-targets")
+def put_run_target_settings(payload: RunTargetSettings, db: Session = Depends(get_db)):
+    from ..running.targets import get_enabled, get_pattern, set_settings
+
+    try:
+        set_settings(db, payload.enabled, {int(k): v for k, v in payload.pattern.items()} if payload.pattern is not None else None)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    db.commit()
+    return {"enabled": get_enabled(db), "pattern": {str(k): v for k, v in get_pattern(db).items()}}
+
+
+@router.get("/running/targets")
+def running_targets(start: Optional[_Date] = None, end: Optional[_Date] = None, db: Session = Depends(get_db)):
+    from ..running.targets import get_enabled, targets_between
+
+    s = start or local_today()
+    e = end or (s + timedelta(days=6))
+    if (e - s).days > 31:
+        raise HTTPException(status_code=400, detail="At most 31 days")
+    return {"enabled": get_enabled(db), "targets": targets_between(db, s, e)}
+
+
+
+# --- WhatsApp summaries for the coach ---
+@router.get("/running/export/activity/{activity_id}")
+def export_run(activity_id: int, db: Session = Depends(get_db)):
+    from ..running.export import activity_text
+
+    text = activity_text(db, activity_id)
+    if text is None:
+        raise HTTPException(status_code=404, detail="Run not found")
+    return {"text": text}
+
+
+@router.get("/running/export/week")
+def export_run_week(day: Optional[_Date] = Query(None, alias="date"), db: Session = Depends(get_db)):
+    from ..running.export import week_text
+
+    return week_text(db, day or local_today())

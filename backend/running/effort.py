@@ -182,6 +182,26 @@ def weekly_running_load(db: Session, day: date) -> Optional[Dict[str, Any]]:
     return {"acute": round(acute), "chronic": round(chronic), "ratio": round(acute / chronic, 2)}
 
 
+def weekly_load_from_history(hist: "History", day: date) -> Optional[Dict[str, Any]]:
+    """weekly_running_load for a past `day`, from an already loaded History (no extra queries)."""
+    d_end = datetime.combine(day, datetime.min.time())
+    acute = chronic = 0.0
+    for a in hist.runs:
+        if a.start_time_local >= d_end:
+            continue
+        l = _load(a, hist.hr_max) if hist.hr_max else a.training_load
+        if l is None:
+            continue
+        if a.start_time_local >= d_end - timedelta(days=7):
+            acute += l
+        elif a.start_time_local >= d_end - timedelta(days=35):
+            chronic += l
+    chronic /= 4.0
+    if chronic <= 0:
+        return None
+    return {"acute": round(acute), "chronic": round(chronic), "ratio": round(acute / chronic, 2)}
+
+
 class History:
     """The runner's recent runs, for personal baselines."""
 

@@ -171,7 +171,9 @@ def test_sync_wellness_and_readiness_lowers_leg_loads(db):
     assert pts == 2 and any("Training Readiness 30" in n for n in notes)
     ls = load_score({}, date(2026, 10, 25), "legs", w)
     assert ls["level"] == "fatigued"
-    assert load_score({}, date(2026, 10, 25), "chest", w)["score"] == 0
+    # recovery data is whole-body: it counts for upper-body days too (running fatigue does not)
+    assert load_score({}, date(2026, 10, 25), "chest", w)["score"] == 2
+    assert load_score({}, date(2026, 10, 25), "chest", None)["score"] == 0
     assert db.query(DailyWellness).count() == 2
 
 

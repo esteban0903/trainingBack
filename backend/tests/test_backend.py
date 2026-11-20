@@ -232,7 +232,8 @@ def test_recommendation_engine_suggests_progression(test_db):
         test_db.add(se)
     test_db.commit()
 
-    rec = generate_exercise_recommendation(test_db, ex)
+    # planned two days after the last session (no break: see test_no_ratchet for breaks)
+    rec = generate_exercise_recommendation(test_db, ex, before=datetime(2026, 5, 10))
     assert rec is not None
     assert rec["action"] == "INCREASE_WEIGHT"
     assert rec["suggested_weight"] == 145.0  # bench press moves in 10 lb steps

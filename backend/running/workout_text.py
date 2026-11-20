@@ -355,16 +355,40 @@ def _flat(nodes: List[Node], times: int = 1):
 def infer_kind(session: Session) -> str:
     """easy | intervals | tempo | long | race, for the gym load planner."""
     t = _norm(session.title)
-    if any(w in t for w in ("carrera", "race", "competencia", "maraton", "media")):
+    # "Carrera" is Spanish for "run" ("Carrera Corta", "Carrera Larga"): it never means a race on its
+    # own. Only explicit race words count ("media" alone matched "intermedia", so it needs "maraton").
+    if RACE_WORDS.search(t):
         return "race"
     if "tempo" in t or "umbral" in t:
         return "tempo"
-    if any(w in t for w in ("largo", "long", "fondo")):
-        return "long"
     dist = total_distance_m(session)
+    # a "Carrera Larga" of 3-4 km is long only for the week, not a long run that tires the legs for days
+    if any(w in t for w in ("largo", "larga", "long", "fondo")) and (dist == 0 or dist >= 10000):
+        return "long"
     if dist >= 14000:
         return "long"
     if any(isinstance(n, Repeat) for n in session.steps) or any(w in t for w in ("serie", "interval", "fartlek", "cambios")):
+        return "intervals"
+    return "easy"
+
+
+RACE_WORDS = re.compile(r"\b(race|competencia|competicion|maraton|half marathon|marathon)\b")
+
+
+def kind_from_saved(title: Optional[str], workout: Dict[str, Any]) -> str:
+    """infer_kind for a session already stored as JSON (session_dict output): used to fix old rows."""
+    t = _norm(title or workout.get("title") or "")
+    if RACE_WORDS.search(t):
+        return "race"
+    if "tempo" in t or "umbral" in t:
+        return "tempo"
+    dist = float(workout.get("distance_km") or 0) * 1000
+    if any(w in t for w in ("largo", "larga", "long", "fondo")) and (dist == 0 or dist >= 10000):
+        return "long"
+    if dist >= 14000:
+        return "long"
+    has_repeat = any("repeat" in n for n in workout.get("steps") or [] if isinstance(n, dict))
+    if has_repeat or any(w in t for w in ("serie", "interval", "fartlek", "cambios")):
         return "intervals"
     return "easy"
 
@@ -514,3 +538,57 @@ def to_garmin_workout(session: Session, name_suffix: Optional[str] = None) -> Di
         "estimatedDurationInSecs": estimated_seconds(session),
         "workoutSegments": [{"segmentOrder": 1, "sportType": RUNNING, "workoutSteps": build(session.steps, None)}],
     }
+
+
+# ------------------------------------------------------------------ back to text (to edit a saved session)
+_TYPE_WORD = {"warmup": "Calentamiento", "interval": "Correr", "recovery": "Recuperar", "rest": "Descanso",
+              "cooldown": "Enfriamiento"}
+
+
+def _amount_text(end: str, value: Optional[float]) -> str:
+    if end == "lap" or value is None:
+        return "libre"
+    if end == "time":
+        v = int(round(value))
+        if v % 60 == 0:
+            return f"{v // 60} min"
+        if v < 60:
+            return f"{v} s"
+        return f"{v // 60}:{v % 60:02d}"
+    v = float(value)
+    if v >= 1000:
+        km = v / 1000.0
+        return f"{km:g} km"
+    return f"{int(round(v))} m"
+
+
+def _target_text(t: Dict[str, Any]) -> str:
+    if t["kind"] == "hr_zone":
+        return f"@Z{t['zone']}"
+    if t["kind"] == "hr":
+        return f"@{int(t['low'])}-{int(t['high'])}ppm"
+    return f"@{_fmt_pace(t['low'])}-{_fmt_pace(t['high'])}"
+
+
+def session_text(d: Dict[str, Any]) -> str:
+    """A stored session (session_to_dict output) as text that parse_week reads back the same."""
+    lines = []
+    when = date.fromisoformat(d["date"]) if d.get("date") else None
+    head = f"{when.day}/{when.month}/{when.year} {d.get('title') or 'Run'}" if when else (d.get("title") or "Run")
+    lines.append(head)
+
+    def walk(nodes, depth):
+        pad = "  " * depth
+        for n in nodes:
+            if "repeat" in n:
+                lines.append(f"{pad}- {n['repeat']}x")
+                walk(n["steps"], depth + 1)
+                continue
+            parts = [_TYPE_WORD.get(n["type"], "Correr"), _amount_text(n["end"], n.get("value"))]
+            if n.get("note"):
+                parts.append(n["note"])
+            parts += [_target_text(t) for t in n.get("targets") or []]
+            lines.append(f"{pad}- " + " ".join(parts))
+
+    walk(d.get("steps") or [], 0)
+    return "\n".join(lines)

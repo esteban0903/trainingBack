@@ -19,6 +19,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
 
 from ..database.models import Activity, PlannedRun
+from ..workouts.increments import step_drop
 from ..workouts.naming import DEFAULT_ROTATION, SPLIT_BY_KEY
 
 RUN_KINDS: Dict[str, Dict[str, Any]] = {
@@ -33,10 +34,10 @@ LOWER_BODY_SPLITS = {"legs", "glutes"}
 GYM_WEEKDAYS = (0, 1, 2, 3, 4)  # Mon-Fri, like the history shows
 
 LEVELS = {
-    0: ("fresh", "Fresh legs"),
-    1: ("caution", "Some running fatigue"),
-    2: ("fatigued", "Legs tired from running"),
-    4: ("heavy", "Heavy running load"),
+    0: ("fresh", "Fresh"),
+    1: ("caution", "Some fatigue"),
+    2: ("fatigued", "Tired: hold the loads"),
+    4: ("heavy", "Very tired: one lighter day"),
 }
 
 
@@ -132,8 +133,39 @@ def _recovery_flags(w: Dict[str, Any]) -> List[str]:
     if st is not None and (st >= 50 or (b.get("stress_avg") and st >= b["stress_avg"] + 12)):
         flags.append("high stress")
     sleep_score, sleep_h = w.get("sleep_score"), w.get("sleep_hours")
+    sleep_base = (b.get("sleep_seconds") or 0) / 3600.0
     if (sleep_score is not None and sleep_score < 50) or (sleep_h is not None and sleep_h < 6):
         flags.append("poor sleep")
+    elif sleep_h is not None and sleep_base and sleep_h <= sleep_base - 1.5:
+        flags.append("slept less than usual")
+    if str(w.get("acwr_feedback") or "").upper() in ("POOR", "VERY_POOR"):
+        flags.append("training load well above your usual (Garmin)")
+    return flags
+
+
+def _trend_flags(w: Dict[str, Any]) -> List[str]:
+    """Several days in a row below his usual (the last 4 days): accumulated fatigue, not one bad night."""
+    recent = w.get("recent") or []
+    b = w.get("baseline") or {}
+    if len(recent) < 3:
+        return []
+    flags: List[str] = []
+    sleeps = [r["sleep_hours"] for r in recent[:3] if r.get("sleep_hours")]
+    base_sleep = (b.get("sleep_seconds") or 0) / 3600.0
+    if len(sleeps) >= 2 and (sum(1 for h in sleeps if h < 6) >= 2
+                             or (base_sleep and sum(sleeps) / len(sleeps) <= base_sleep - 1.0)):
+        flags.append("short sleep several nights in a row")
+    hrv_base = b.get("hrv_last_night") or w.get("hrv_weekly_avg")
+    hrvs = [r["hrv_last_night"] for r in recent if r.get("hrv_last_night")]
+    if hrv_base and len(hrvs) >= 3 and sum(1 for h in hrvs if h <= hrv_base * 0.9) >= 3:
+        flags.append("HRV below your usual for several days")
+    rhr_base = b.get("resting_hr")
+    rhrs = [r["resting_hr"] for r in recent[:3] if r.get("resting_hr")]
+    if rhr_base and len(rhrs) >= 2 and sum(rhrs) / len(rhrs) >= rhr_base + 4:
+        flags.append("resting HR up for several days")
+    bbs = [r["body_battery_wake"] for r in recent[:3] if r.get("body_battery_wake") is not None]
+    if len(bbs) >= 2 and sum(bbs) / len(bbs) < 40:
+        flags.append("low Body Battery for several days")
     return flags
 
 
@@ -168,7 +200,12 @@ def _wellness_points(w: Optional[Dict[str, Any]]) -> Tuple[int, List[str]]:
     elif flags:
         pts += 2 if len(flags) >= 3 else 1
         notes.append(", ".join(flags))
-    if pts == 0 and not flags and score is not None and score >= 75 and (w.get("body_battery_wake") or 100) >= 60:
+    trend = _trend_flags(w)
+    if trend:
+        notes.append(", ".join(trend))
+        if len(trend) >= 2 or (not flags and score is None):
+            pts += 1  # accumulated fatigue: Readiness reacts to last night, this looks at the days behind it
+    if pts == 0 and not flags and not trend and score is not None and score >= 75 and (w.get("body_battery_wake") or 100) >= 60:
         pts = -1
         notes.append(f"well recovered (Training Readiness {score})")
     return pts, notes
@@ -193,6 +230,7 @@ def _level(score: int) -> Dict[str, str]:
 def load_score(
     runs: Dict[date, Dict[str, Any]], day: date, split: Optional[str], wellness: Optional[Dict[str, Any]] = None,
     weekly: Optional[Dict[str, Any]] = None,
+    gym_yesterday: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     Running fatigue for a gym split on `day` (0 = fresh). Only legs/glutes are affected.
@@ -215,10 +253,9 @@ def load_score(
         if before and before.get("source") == "done" and before.get("performance") == "below" and _run_weight(before) < 2:
             score += 1
             notes.append("yesterday's run was below your usual level (fatigue sign)")
-        w_pts, w_notes = _wellness_points(wellness)
         k_pts, k_notes = _weekly_load_points(weekly)
-        score += w_pts + k_pts
-        notes.extend(w_notes + k_notes)
+        score += k_pts
+        notes.extend(k_notes)
         if after and after["hard"]:
             score += 1
             notes.append(f"{after['label']} tomorrow")
@@ -226,7 +263,16 @@ def load_score(
             score += 2
             notes.append("race in the next 2 days")
     elif same and same["kind"] in ("long", "race"):
-        notes.append(f"{same['label']} the same day (upper body, loads unchanged)")
+        notes.append(f"{same['label']} the same day (upper body, running doesn't change the loads)")
+    # The same muscles trained yesterday in the gym (legs -> glutes, chest/triceps -> shoulders...)
+    if gym_yesterday:
+        score += 1
+        notes.append(f"{', '.join(gym_yesterday)} already trained yesterday")
+    # Sleep, HRV, Body Battery, resting HR, stress and Training Readiness are whole-body signals:
+    # they count for every split (running fatigue above only for legs/glutes).
+    w_pts, w_notes = _wellness_points(wellness)
+    score += w_pts
+    notes.extend(w_notes)
     score = max(0, score)
     return {"score": score, **_level(score), "notes": notes}
 
@@ -241,30 +287,45 @@ def apply_running_context(suggestion: Dict[str, Any], ctx: Dict[str, Any], last_
     original = {"action": s["action"], "weight": s["suggested_weight"], "reps": s["suggested_reps"]}
     inc = s.get("increment") or 5.0
     reasons = list(s["reasons"])
+    # Start from the weight he has really proven (engine's working weight), never from a session
+    # that was already cut for fatigue: otherwise every tired day cuts again (90 -> 85 -> 80 ...).
+    work_w = s.get("working_weight") if s.get("working_weight") is not None else last_weight
+    work_reps = s.get("working_reps") or last_reps
+    # never suggest more than the normal plan would (e.g. a planned deload stays a deload)
+    hold_w = min(work_w, s["suggested_weight"]) if s["suggested_weight"] > 0 else work_w
 
     if level == "caution":
-        reasons.append(f"Running: {why}. Keep the plan but leave 1-2 reps in reserve.")
-    elif level == "fatigued" and last_weight > 0:
+        reasons.append(f"Fatigue: {why}. Keep the plan but leave 1-2 reps in reserve.")
+    elif level == "fatigued" and work_w > 0:
         if s["action"] in ("INCREASE_WEIGHT", "RETRY_WEIGHT", "ADD_REPS"):
-            lo, hi = min(last_reps or [0]), max(last_reps or [0])
+            lo, hi = min(work_reps or [0]), max(work_reps or [0])
             s.update({
                 "action": "HOLD",
-                "headline": f"= {last_weight:g} lb",
-                "suggested_weight": last_weight,
+                "headline": f"= {hold_w:g} lb",
+                "suggested_weight": hold_w,
                 "suggested_reps": f"{lo}-{hi}" if lo != hi else f"{hi}",
             })
-        reasons.append(f"Running: {why}. No progression today: same weight and reps as last time, 2 reps in reserve.")
-    elif level == "heavy" and last_weight > 0:
-        new_w = max(round(last_weight - inc, 1), 0.0)
+        reasons.append(f"Fatigue: {why}. No progression today: hold {hold_w:g} lb with 2 reps in reserve. "
+                       "Next time you are fresh the normal progression continues from your working weight.")
+    elif level == "heavy" and work_w > 0:
+        # the more tired, the bigger the cut (~5% / 10% / 15%), always in whole 5/10 lb steps
+        pct = 0.05 if ctx.get("score", 4) <= 4 else 0.10 if ctx.get("score", 4) == 5 else 0.15
+        new_w = max(round(hold_w - step_drop(hold_w, pct, inc), 1), 0.0)
+        min_w = s.get("min_weight") or 0.0
+        if min_w and new_w < min_w:
+            new_w = min_w
+        sets = s.get("suggested_sets") or 0
         s.update({
             "action": "DELOAD",
             "headline": f"⬇ {new_w:g} lb",
             "suggested_weight": new_w,
             "suggested_reps": s["suggested_reps"],
+            "suggested_sets": sets - 1 if sets >= 4 else sets,
         })
-        reasons.append(f"Running: {why}. Go one step lighter ({new_w:g} lb) and keep 2-3 reps in reserve.")
+        reasons.append(f"Fatigue: {why}. One lighter day only ({new_w:g} lb, one set less, 2-3 reps in reserve). "
+                       f"It doesn't change your working weight: next fresh day starts again from {work_w:g} lb.")
     else:
-        reasons.append(f"Running: {why}. Take it easy and stop 2 reps short of failure.")
+        reasons.append(f"Fatigue: {why}. Take it easy and stop 2 reps short of failure.")
 
     s["reasons"] = reasons
     changed = (s["action"], s["suggested_weight"], s["suggested_reps"]) != (original["action"], original["weight"], original["reps"])
@@ -285,6 +346,7 @@ def plan_week(
     done_this_week: Dict[str, date],
     trained_today: bool,
     cycle_for: Optional[Callable[[date], Optional[str]]] = None,
+    gym_weekdays: Optional[Tuple[int, ...]] = None,
 ) -> Dict[str, Any]:
     """
     Suggests on which remaining weekday each pending split goes, keeping
@@ -304,7 +366,7 @@ def plan_week(
     first = today + timedelta(days=1) if trained_today else today
     free_days = [
         monday + timedelta(days=i)
-        for i in GYM_WEEKDAYS
+        for i in (gym_weekdays or GYM_WEEKDAYS)
         if monday + timedelta(days=i) >= first and monday + timedelta(days=i) not in busy_days
     ]
 

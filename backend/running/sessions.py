@@ -84,7 +84,19 @@ def send_session(db: Session, client, run_date: date) -> PlannedRun:
     if row is None or not row.workout_json:
         raise ValueError(f"No pasted session on {run_date.isoformat()}")
     session = session_from_dict(json.loads(row.workout_json))
+    target_note = None
+    from .targets import apply_to_session, get_enabled, run_targets
+    if get_enabled(db):
+        try:
+            t = run_targets(db, run_date)
+            if t and t.get("mode") != "none":
+                apply_to_session(session, t)
+                target_note = t.get("summary")
+        except Exception as e:  # targets are a help, never a reason not to send
+            logger.info(f"No run targets for {run_date}: {e}")
     payload = to_garmin_workout(session, run_date.strftime("%d/%m"))
+    if target_note:
+        payload["description"] = f"Auto targets: {target_note}"[:500]
     try:
         if row.garmin_workout_id:
             try:
@@ -139,3 +151,66 @@ def delete_session(db: Session, client, run_date: date) -> bool:
     db.delete(row)
     db.commit()
     return True
+
+
+# ------------------------------------------------------------------ edit / move
+def session_edit_text(db: Session, run_date: date) -> str:
+    from .workout_text import session_text
+
+    row = db.query(PlannedRun).filter(PlannedRun.run_date == run_date).first()
+    if row is None or not row.workout_json:
+        raise ValueError(f"No pasted session on {run_date.isoformat()}")
+    return session_text(json.loads(row.workout_json))
+
+
+def update_session(db: Session, client, run_date: date, text: str, today: Optional[date] = None,
+                   send: Optional[bool] = None) -> PlannedRun:
+    """
+    Replaces the session of `run_date` with the edited text (its date line can move it to another
+    day). If it was on the watch (or auto-send is on) the Garmin workout is updated and rescheduled.
+    """
+    row = db.query(PlannedRun).filter(PlannedRun.run_date == run_date).first()
+    if row is None:
+        raise ValueError(f"No run planned on {run_date.isoformat()}")
+    result = preview(text, today)
+    sessions = result["sessions"]
+    if len(sessions) != 1:
+        raise ValueError("Write exactly one session (its date line and its steps)")
+    s = sessions[0]
+    if not s["ok"]:
+        raise ValueError("; ".join(e["message"] for e in s["errors"]) or "The session has errors")
+    new_date = date.fromisoformat(s["date"])
+    if new_date != run_date and db.query(PlannedRun).filter(PlannedRun.run_date == new_date).first():
+        raise ValueError(f"There is already a run on {new_date.isoformat()}: delete or move that one first")
+    was_on_watch = bool(row.garmin_workout_id and row.sent_at)
+    if new_date != run_date and row.garmin_schedule_id and client is not None:
+        _ignore_missing(client.unschedule_workout, row.garmin_schedule_id)  # off the old day
+        row.garmin_schedule_id = None
+    stored = {k: s[k] for k in ("date", "title", "kind", "steps", "distance_km", "estimated_minutes")}
+    row.run_date = new_date
+    row.kind, row.title, row.note = s["kind"], s["title"], s["title"]
+    row.workout_json = json.dumps(stored, ensure_ascii=False)
+    row.sent_at, row.send_error = None, None
+    db.commit()
+    should_send = send if send is not None else (was_on_watch or get_auto_send(db))
+    if should_send and client is not None:
+        row = send_session(db, client, new_date)
+    return row
+
+
+def move_session(db: Session, client, run_date: date, to: date, today: Optional[date] = None) -> PlannedRun:
+    """Moves the run to another day (and on the watch calendar if it was there)."""
+    from .workout_text import session_text
+
+    row = db.query(PlannedRun).filter(PlannedRun.run_date == run_date).first()
+    if row is None:
+        raise ValueError(f"No run planned on {run_date.isoformat()}")
+    if not row.workout_json:  # a planned day without a pasted session: just the date
+        if db.query(PlannedRun).filter(PlannedRun.run_date == to).first():
+            raise ValueError(f"There is already a run on {to.isoformat()}")
+        row.run_date = to
+        db.commit()
+        return row
+    d = json.loads(row.workout_json)
+    d["date"] = to.isoformat()
+    return update_session(db, client, run_date, session_text(d), today)

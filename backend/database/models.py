@@ -345,4 +345,46 @@ class DailyWellness(Base):
     body_battery_wake: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)    # Body Battery when waking up
     body_battery_high: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     stress_avg: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)           # all-day average stress 0-100
+    acwr_percent: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)         # Readiness "training load" factor
+    acwr_feedback: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)     # VERY_GOOD ... VERY_POOR
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class Injury(Base):
+    """A pain / injury the user marked on the body map, with its phased return plan."""
+    __tablename__ = "injuries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    zone: Mapped[str] = mapped_column(String(40), nullable=False)          # injuries/zones.py key
+    side: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)  # left | right | None (midline)
+    pain_type: Mapped[str] = mapped_column(String(20), nullable=False)      # soreness, swelling, sharp ...
+    severity: Mapped[str] = mapped_column(String(10), nullable=False)       # mild | moderate | strong
+    phase: Mapped[int] = mapped_column(Integer, default=0, nullable=False)  # 0 rest ... 3 almost normal
+    status: Mapped[str] = mapped_column(String(12), default="active", nullable=False)  # active | resolved
+    started_on: Mapped[date] = mapped_column(Date, nullable=False)
+    next_checkin: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    same_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    see_professional: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    note: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    resolved_on: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    checkins: Mapped[List["InjuryCheckin"]] = relationship(
+        back_populates="injury", cascade="all, delete-orphan", order_by="InjuryCheckin.id"
+    )
+
+
+class InjuryCheckin(Base):
+    """'How is it going?' answers: each one moves the plan forward, holds it or steps it back."""
+    __tablename__ = "injury_checkins"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    injury_id: Mapped[int] = mapped_column(ForeignKey("injuries.id", ondelete="CASCADE"), index=True)
+    day: Mapped[date] = mapped_column(Date, nullable=False)
+    answer: Mapped[str] = mapped_column(String(12), nullable=False)  # better | same | worse | healed
+    phase_before: Mapped[int] = mapped_column(Integer, nullable=False)
+    phase_after: Mapped[int] = mapped_column(Integer, nullable=False)
+    note: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    injury: Mapped["Injury"] = relationship(back_populates="checkins")

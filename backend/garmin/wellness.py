@@ -58,11 +58,18 @@ def readiness_fields(raw: Any) -> Dict[str, Any]:
     if not items:
         return {}
     latest = max(items, key=lambda i: str(i.get("timestampLocal") or i.get("timestamp") or ""))
+    recovery = _int(latest.get("recoveryTime"))
+    # Garmin keeps the last value after the recovery clock drains: REACHED_ZERO means fully recovered
+    if str(latest.get("recoveryTimeChangePhrase") or "").upper() == "REACHED_ZERO":
+        recovery = 0
     return {
         "readiness_score": _int(latest.get("score")),
         "readiness_level": (latest.get("level") or None),
         "readiness_feedback": (latest.get("feedbackShort") or latest.get("feedbackLong") or None),
-        "recovery_minutes": _int(latest.get("recoveryTime")),
+        "recovery_minutes": recovery,
+        # acute:chronic load of ALL activities (gym included), as Garmin rates it
+        "acwr_percent": _int(latest.get("acwrFactorPercent")),
+        "acwr_feedback": (latest.get("acwrFactorFeedback") or None),
         "readiness_at": _parse_ts(latest.get("timestampLocal") or latest.get("timestamp")),
         "sleep_score": _int(latest.get("sleepScore")),
     }
@@ -137,13 +144,20 @@ def sync_wellness(db: Session, client, today: date, days: int = 3) -> Dict[str, 
 
 
 def latest_wellness(db: Session, target: date) -> Optional[DailyWellness]:
-    """Most recent reading on/before `target` (at most 1 day old)."""
-    return (
+    """
+    Most recent reading on/before `target` (at most 1 day old). A row for `target` that was saved
+    before he woke up (late-night sync: no readiness, no sleep yet) loses to the full row of the day before.
+    """
+    rows = (
         db.query(DailyWellness)
         .filter(DailyWellness.day <= target, DailyWellness.day >= target - timedelta(days=1))
         .order_by(DailyWellness.day.desc())
-        .first()
+        .all()
     )
+    for r in rows:
+        if r.readiness_score is not None or r.sleep_seconds or r.sleep_score is not None:
+            return r
+    return rows[0] if rows else None
 
 
 def wellness_dict(w: Optional[DailyWellness]) -> Optional[Dict[str, Any]]:
@@ -165,6 +179,8 @@ def wellness_dict(w: Optional[DailyWellness]) -> Optional[Dict[str, Any]]:
         "body_battery_wake": w.body_battery_wake,
         "body_battery_high": w.body_battery_high,
         "stress_avg": w.stress_avg,
+        "acwr_percent": w.acwr_percent,
+        "acwr_feedback": w.acwr_feedback,
     }
 
 
@@ -187,6 +203,20 @@ def wellness_context(db: Session, target: date) -> Optional[Dict[str, Any]]:
         vals = sorted(getattr(r, attr) for r in rows if getattr(r, attr) is not None)
         return float(vals[len(vals) // 2]) if len(vals) >= 5 else None
 
+    # the last 4 days (this one included, newest first): one bad night is noise, several in a row is a trend
+    recent_rows = sorted([r for r in rows if r.day >= w.day - timedelta(days=3)] + [w], key=lambda r: r.day, reverse=True)
+    out["recent"] = [
+        {
+            "day": r.day.isoformat(),
+            "sleep_hours": round(r.sleep_seconds / 3600, 1) if r.sleep_seconds else None,
+            "sleep_score": r.sleep_score,
+            "hrv_last_night": r.hrv_last_night,
+            "resting_hr": r.resting_hr,
+            "body_battery_wake": r.body_battery_wake,
+            "readiness_score": r.readiness_score,
+        }
+        for r in recent_rows
+    ]
     out["baseline"] = {
         "resting_hr": base("resting_hr"),
         "hrv_last_night": base("hrv_last_night"),

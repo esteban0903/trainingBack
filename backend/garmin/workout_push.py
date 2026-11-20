@@ -117,31 +117,60 @@ def _top_reps(reps: str) -> Optional[int]:
     return max(nums) if nums else None
 
 
+def _fmt_sets(sets: List[Dict[str, Any]]) -> str:
+    """[{140,12},{140,11},{130,9}] -> '140: 12-11, 130: 9' (bodyweight -> 'BW')."""
+    groups: List[Tuple[float, List[int]]] = []
+    for s in sets:
+        w = round(float(s.get("weight") or 0.0), 1)
+        if groups and abs(groups[-1][0] - w) < 0.01:
+            groups[-1][1].append(int(s.get("reps") or 0))
+        else:
+            groups.append((w, [int(s.get("reps") or 0)]))
+    return ", ".join(f"{(f'{w:g}' if w > 0 else 'BW')}: {'-'.join(map(str, reps))}" for w, reps in groups) or "-"
+
+
 def _note(ex: Dict[str, Any], workout_weight: float = 0.0) -> str:
+    """
+    Short note on the watch (it only shows ~120 characters), e.g.
+    'Hoy 140: 12-11-10, 130: 9 | Antes 130: 12-12-12, 120: 10 | +10 lb'
+    """
+    from ..recommendations.engine import build_set_plan
+
     sug, last = ex["suggestion"], ex["last"]
-    w = sug["suggested_weight"]
-    if w <= 0 and workout_weight > 0:
-        # History has no weight for it (not logged on the watch): keep the one in the workout.
-        w = workout_weight
-    target = f"{sug['suggested_sets']}x{sug['suggested_reps']} @ {w:g} lb" if w > 0 else f"{sug['suggested_sets']}x{sug['suggested_reps']} BW"
-    last_reps = ",".join(str(r) for r in last["reps_at_top"]) or "-"
-    last_str = f"{last['weight']:g}x{last_reps}" if last["weight"] > 0 else f"BW x{last_reps}"
+    if sug.get("action") == "SKIP":
+        inj = sug.get("injury_adjustment") or {}
+        return f"SALTAR hoy - lesion ({inj.get('label', 'ver app')})"[:NOTE_MAX_CHARS]
+    plan = sug.get("set_plan")
+    if not plan or (sug.get("suggested_weight", 0) <= 0 < workout_weight):
+        plan = build_set_plan(sug, last, workout_weight)
+    before = [s for s in (last.get("sets") or []) if s.get("reps", 0) > 0] or [
+        {"weight": last["weight"], "reps": r} for r in last.get("reps_at_top") or []
+    ]
+    today_w = plan[0]["weight"] if plan else sug["suggested_weight"]
+    delta = round(today_w - (last.get("weight") or 0.0), 1)
     action = sug["action"]
-    if action == "INCREASE_WEIGHT":
-        tag = f"UP +{w - last['weight']:g} lb"
-    elif action == "DELOAD":
-        tag = f"DOWN {w - last['weight']:g} lb"
-    elif action == "RETRY_WEIGHT":
-        tag = "retry weight"
-    elif action == "HOLD":
-        tag = "hold"
+    tags = []
+    if sug.get("injury_adjustment"):
+        tags.append("lesion")
+    elif (sug.get("comeback") or {}).get("days_off"):
+        tags.append(f"pausa {sug['comeback']['days_off'] // 7}sem")
+    if action == "ADD_REPS":
+        tags.append("+1 rep")
+    elif today_w <= 0:
+        tags.append("menos reps" if action == "DELOAD" else "mismas reps")
+    elif delta > 0:
+        tags.append(f"+{delta:g} lb")
+    elif delta < 0:
+        tags.append(f"{delta:g} lb")
     else:
-        tag = "+1 rep"
-    parts = [target, f"last {last_str}", tag]
+        tags.append("mismo peso")
     adj = sug.get("running_adjustment")
-    if adj and adj["level"] != "fresh":
-        parts.append("run: 2 RIR" if adj["level"] in ("fatigued", "heavy") else "run: 1-2 RIR")
-    return " | ".join(parts)[:NOTE_MAX_CHARS]
+    if adj and adj["level"] in ("fatigued", "heavy"):
+        tags.append("RIR 2")
+    note = f"Hoy {_fmt_sets(plan)} | Antes {_fmt_sets(before)} | {' '.join(tags)}"
+    if len(note) > NOTE_MAX_CHARS:  # long drop-set chains: drop the 'before' part first
+        note = f"Hoy {_fmt_sets(plan)} | {' '.join(tags)}"
+    return note[:NOTE_MAX_CHARS]
 
 
 def apply_plan(workout: Dict[str, Any], exercises: List[Dict[str, Any]], description: Optional[str] = None) -> Dict[str, Any]:
@@ -181,7 +210,7 @@ def apply_plan(workout: Dict[str, Any], exercises: List[Dict[str, Any]], descrip
         if not working:
             continue
         note = _note(ex, top)
-        new_reps = _top_reps(sug["suggested_reps"])
+        new_reps = None if sug["action"] == "SKIP" else _top_reps(sug["suggested_reps"])
         before = working[0][0]
         entry = {
             "exercise": ex["name"],
