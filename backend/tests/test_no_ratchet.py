@@ -280,3 +280,103 @@ def test_barbell_lifts_never_go_under_the_empty_bar():
     # a long break from the bar alone stays at the bar
     out = build_suggestion([_s("2026-06-01", 50, [10, 10])], 10, today=date(2026, 11, 20), min_w=45)
     assert out["suggested_weight"] == 45 and any("empty bar" in r for r in out["reasons"])
+
+
+# ------------------------------------------------------------------ dropping exercises only when everything is heavy
+def _ex(key, action="ADD_REPS"):
+    return {"exercise_key": key, "name": key, "skipped_last_time": False,
+            "suggestion": {"action": action, "suggested_weight": 100.0, "reasons": [], "suggested_reps": "10"}}
+
+
+def test_trim_only_when_very_tired():
+    from backend.analytics.plan import trim_for_fatigue
+    six = [_ex(f"E{i}") for i in range(6)]
+    assert trim_for_fatigue(six, {"level": "fatigued", "score": 3}) is False
+    assert all(e["suggestion"]["action"] != "SKIP" for e in six)
+    assert trim_for_fatigue(six, {"level": "heavy", "score": 4}) is False
+    assert [e["suggestion"]["action"] for e in six][-2:] == ["SKIP", "SKIP"] and six[3]["suggestion"]["action"] != "SKIP"
+    many = [_ex(f"E{i}") for i in range(6)]
+    assert trim_for_fatigue(many, {"level": "heavy", "score": 7}) is True  # rest suggested
+    assert [e["suggestion"]["action"] == "SKIP" for e in many] == [False, False, False, True, True, True]
+    three = [_ex(f"E{i}") for i in range(3)]
+    trim_for_fatigue(three, {"level": "heavy", "score": 4})
+    assert all(e["suggestion"]["action"] != "SKIP" for e in three)  # the main lifts always stay
+
+
+def test_skipped_exercise_leaves_the_watch_and_comes_back_next_time():
+    import json
+    from datetime import date
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    import backend.garmin.workout_push as wp
+    from backend.database.models import Base, GarminWorkoutPush
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine)()
+
+    def step(order, cat, name, w):
+        return {"type": "ExecutableStepDTO", "stepOrder": order, "stepType": {"stepTypeKey": "interval"},
+                "endCondition": {"conditionTypeKey": "reps"}, "endConditionValue": 10.0, "category": cat,
+                "exerciseName": name, "weightValue": w, "weightUnit": {"unitKey": "pound"}, "description": None}
+
+    def rest(order):
+        return {"type": "ExecutableStepDTO", "stepOrder": order, "stepType": {"stepTypeKey": "rest"},
+                "endCondition": {"conditionTypeKey": "time"}, "endConditionValue": 90.0}
+
+    routine = {"workoutId": 7, "workoutName": "Pierna", "workoutSegments": [{"workoutSteps": [
+        {"type": "RepeatGroupDTO", "stepOrder": 1, "numberOfIterations": 4,
+         "workoutSteps": [step(2, "SQUAT", "LEG_PRESS", 250.0), rest(3)]},
+        {"type": "RepeatGroupDTO", "stepOrder": 4, "numberOfIterations": 3,
+         "workoutSteps": [step(5, "LEG_CURL", "LEG_CURL", 100.0), rest(6)]},
+    ]}]}
+
+    class G:
+        def __init__(self):
+            self.saved = json.loads(json.dumps(routine))
+
+        def get_workouts(self, a, b):
+            return [{"workoutId": 7, "workoutName": "Pierna", "sportType": {"sportTypeKey": "strength_training"}}]
+
+        def get_workout_by_id(self, wid):
+            return json.loads(json.dumps(self.saved))
+
+        def update_workout(self, wid, w):
+            self.saved = json.loads(json.dumps(w))
+
+        def schedule_workout(self, wid, day):
+            return {"workoutScheduleId": 1}
+
+        def get_scheduled_workouts(self, *a, **k):
+            return []
+
+    def plan(skip, day="2026-11-23"):
+        exs = [
+            {"exercise_key": "LEG_PRESS", "name": "Leg Press", "skipped_last_time": False,
+             "last": {"weight": 250, "reps_at_top": [10] * 4},
+             "suggestion": {"action": "HOLD", "suggested_weight": 250.0, "suggested_sets": 4, "suggested_reps": "10"}},
+            {"exercise_key": "LEG_CURL", "name": "Leg Curl", "skipped_last_time": False,
+             "last": {"weight": 100, "reps_at_top": [10] * 3},
+             "suggestion": {"action": "SKIP" if skip else "HOLD", "suggested_weight": 0.0 if skip else 100.0,
+                            "suggested_sets": 3, "suggested_reps": "10", "fatigue_skip": skip}},
+        ]
+        return {"week": [{"date": day, "gym": {"split": "legs", "status": "suggested"}}],
+                "selected_split": "legs", "plan": {"exercises": exs, "load_context": {}}}
+
+    g = G()
+    orig = wp.get_today_plan
+    try:
+        wp.get_today_plan = lambda db, d, split=None: plan(True)
+        r = wp.push_session(db, g, date(2026, 11, 23))
+        assert r["auto_removed"] == ["LEG_CURL"]
+        names = [s.get("exerciseName") for grp in g.saved["workoutSegments"][0]["workoutSteps"] for s in grp.get("workoutSteps", [])]
+        assert "LEG_CURL" not in names
+        wp.get_today_plan = lambda db, d, split=None: plan(False, d.isoformat())
+        wp.push_session(db, g, date(2026, 11, 30))
+        names = [s.get("exerciseName") for grp in g.saved["workoutSegments"][0]["workoutSteps"] for s in grp.get("workoutSteps", [])]
+        assert "LEG_CURL" in names  # back in the routine
+    finally:
+        wp.get_today_plan = orig
+    assert db.query(GarminWorkoutPush).count() == 2

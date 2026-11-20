@@ -366,6 +366,37 @@ def _signals_used(wellness: Optional[Dict[str, Any]], runs: Dict[date, Dict[str,
     }
 
 
+VERY_HEAVY_SCORE = 6   # very poor recovery + hard runs + more: better to rest
+KEEP_MAIN = 3          # exercises always kept (the first ones of the routine = the main lifts)
+
+
+def trim_for_fatigue(exercises: List[Dict[str, Any]], load: Dict[str, Any]) -> bool:
+    """
+    Only when everything is heavy: very tired (level 'heavy') -> the last 1-2 accessory exercises go;
+    extreme fatigue -> rest is suggested and, if he trains anyway, only the first 3 stay.
+    Normal / somewhat tired days keep every exercise (weights are adjusted instead).
+    Returns True when resting is the suggestion.
+    """
+    if load.get("level") != "heavy":
+        return False
+    score = load.get("score", 0)
+    active = [e for e in exercises if not e.get("skipped_last_time") and e["suggestion"]["action"] != "SKIP"]
+    if score >= VERY_HEAVY_SCORE:
+        drop = active[KEEP_MAIN:]
+        why = "Very high fatigue today: resting is the best option. If you train, only the first exercises, light."
+    else:
+        n_drop = 2 if len(active) >= 6 else 1 if len(active) >= KEEP_MAIN + 1 else 0
+        drop = active[len(active) - n_drop:] if n_drop else []
+        why = "Very tired today: shorter session, this accessory exercise goes (the main lifts stay)."
+    for e in drop:
+        sug = dict(e["suggestion"])
+        sug["reasons"] = [why] + list(sug.get("reasons") or [])
+        sug.update({"action": "SKIP", "headline": "Skip today", "suggested_weight": 0.0, "set_plan": [],
+                    "fatigue_skip": True})
+        e["suggestion"] = sug
+    return score >= VERY_HEAVY_SCORE
+
+
 def _build_split_plan(db: Session, split: str, today: date, monday: date, runs: Dict[date, Dict[str, Any]]) -> Dict[str, Any]:
     meta = SPLIT_BY_KEY[split]
     start_of_today = datetime.combine(today, datetime.min.time())
@@ -476,6 +507,7 @@ def _build_split_plan(db: Session, split: str, today: date, monday: date, runs: 
             "suggestion": suggestion,
         })
 
+    rest_suggested = trim_for_fatigue(exercises_out, load)
     done_this_week = ref_date >= monday
     return {
         "split": split,
@@ -491,5 +523,6 @@ def _build_split_plan(db: Session, split: str, today: date, monday: date, runs: 
             "total_sets": ref.strength.total_sets_count if ref.strength else 0,
         },
         "load_context": load,
+        "rest_suggested": rest_suggested,
         "exercises": exercises_out,
     }

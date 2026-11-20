@@ -138,6 +138,8 @@ def _note(ex: Dict[str, Any], workout_weight: float = 0.0) -> str:
 
     sug, last = ex["suggestion"], ex["last"]
     if sug.get("action") == "SKIP":
+        if sug.get("fatigue_skip"):
+            return "SALTAR hoy - mucho cansancio"
         inj = sug.get("injury_adjustment") or {}
         return f"SALTAR hoy - lesion ({inj.get('label', 'ver app')})"[:NOTE_MAX_CHARS]
     plan = sug.get("set_plan")
@@ -433,6 +435,31 @@ def _scheduled_on(client, workout_id: int, day: date) -> Optional[int]:
     return None
 
 
+def _routine_before_removals(db: Session, workout_id: int) -> Optional[Dict[str, Any]]:
+    """
+    If the last successful pushes of this workout removed exercises, the routine as it was before
+    the first of them (its backup). None when nothing was removed (Garmin's copy is the routine).
+    """
+    rows = (
+        db.query(GarminWorkoutPush)
+        .filter(GarminWorkoutPush.garmin_workout_id == workout_id, GarminWorkoutPush.status == "SUCCESS")
+        .order_by(GarminWorkoutPush.id.desc())
+        .limit(30)
+        .all()
+    )
+    base = None
+    for r in rows:
+        try:
+            changes = json.loads(r.changes_json or "{}")
+        except ValueError:
+            break
+        removed = (changes.get("auto_removed") or []) + ((changes.get("edits") or {}).get("removed") or [])
+        if not removed or not r.backup_json:
+            break
+        base = r.backup_json
+    return json.loads(base) if base else None
+
+
 def push_session(
     db: Session,
     client,
@@ -466,6 +493,11 @@ def push_session(
 
     workout_id = int(tpl["workoutId"])
     workout = client.get_workout_by_id(workout_id)
+    # Exercises taken out on earlier days (tired / injured / edited) must come back: start again from
+    # the routine as it was before those pushes, not from the trimmed copy left in Garmin.
+    original = _routine_before_removals(db, workout_id)
+    if original is not None:
+        workout = original
     backup = copy.deepcopy(workout)
     converted = to_pounds(workout)
     load = session_plan.get("load_context") or {}
@@ -473,6 +505,13 @@ def push_session(
     if load.get("notes"):
         desc += f" - {load['label']}: {', '.join(load['notes'])}"
     summary = apply_plan(workout, session_plan["exercises"], desc)
+    # exercises the plan skips today (very tired / injury) are taken out of the watch workout
+    auto_skip = [e["exercise_key"] for e in session_plan["exercises"]
+                 if e["suggestion"].get("action") == "SKIP" and e.get("exercise_key")]
+    if auto_skip:
+        removed = apply_overrides(workout, {"remove": auto_skip})
+        summary["auto_removed"] = removed.get("removed", [])
+        workout["description"] = (desc + f" - skipped today: {len(summary['auto_removed'])}")[:500]
     if overrides:
         summary["edits"] = apply_overrides(workout, overrides)
         desc += " (edited in app)"
