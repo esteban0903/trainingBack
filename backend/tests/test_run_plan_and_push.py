@@ -226,3 +226,62 @@ def test_note_for_skip_and_injury():
                           "increment": 10.0, "injury_adjustment": {"label": "x"}},
            "last": {"weight": 130, "reps_at_top": [8, 8, 6]}}
     assert _note(inj) == "Hoy 110: 8-7-6 | Antes 130: 8-8-6 | lesion -20 lb"
+
+
+def test_apply_plan_sets_the_number_of_sets_but_not_in_supersets():
+    workout = {"workoutName": "Pierna ( fuerza)", "workoutSegments": [{"workoutSteps": [
+        _group(1, 4, [_step(2, "SQUAT", "LEG_PRESS", 12, 250.0), _rest(3)]),
+        _group(4, 4, [_step(5, "LEG_CURL", "WEIGHTED_LEG_CURL", 12, 100.0), _rest(6),
+                      _step(7, "CALF_RAISE", "WEIGHTED_STANDING_CALF_RAISE", 12, 170.0), _rest(8)]),
+    ]}]}
+    out = apply_plan(workout, [
+        _plan_ex("LEG_PRESS", "Leg Press", 250, [12, 12, 12], 250.0, "10-12", "HOLD", sets=3),
+        _plan_ex("WEIGHTED_LEG_CURL", "Weighted Leg Curl", 100, [10, 10], 100.0, "10", "HOLD", sets=3),
+    ])
+    steps = workout["workoutSegments"][0]["workoutSteps"]
+    assert steps[0]["numberOfIterations"] == 3          # own block: 4 -> 3 sets
+    assert steps[1]["numberOfIterations"] == 4          # superset with calves: kept
+    changed = {c["exercise_key"]: c["sets_changed"] for c in out["changes"]}
+    assert changed == {"LEG_PRESS": True, "WEIGHTED_LEG_CURL": False}
+
+
+def test_edit_rewrites_the_note_on_the_watch():
+    from backend.garmin.workout_push import apply_overrides
+
+    workout = {"workoutName": "Pierna ( fuerza)", "workoutSegments": [{"workoutSteps": [
+        _group(1, 4, [_step(2, "CALF_RAISE", "WEIGHTED_STANDING_CALF_RAISE", 10, 175.0), _rest(3)]),
+    ]}]}
+    step = workout["workoutSegments"][0]["workoutSteps"][0]["workoutSteps"][0]
+    step["description"] = "4x8-10 @ 175 lb | last 170x12,12,12,12 | UP +5 lb"
+    apply_overrides(workout, {"edit": {"SEATED_CALF_EXTENSION": {"weight": 170, "reps": 12, "sets": 4}}})
+    assert step["weightValue"] == 170.0 and step["endConditionValue"] == 12.0
+    assert step["description"] == "4x12 @ 170 lb | last 170x12,12,12,12 | edited in app"
+
+
+def test_routine_excludes_are_stored_per_split(test_db):
+    from backend.workouts.routine_rules import excluded_for, set_excludes
+
+    set_excludes(test_db, "glutes", ["barbell_siff_squat"])
+    set_excludes(test_db, "legs", ["DUMBBELL_REVERSE_LUNGE_TO_HIGH_KNEE_AND_PRESS"])
+    assert excluded_for(test_db, "glutes") == ["BARBELL_SIFF_SQUAT"]
+    assert excluded_for(test_db, "legs") == ["DUMBBELL_REVERSE_LUNGE_TO_HIGH_KNEE_AND_PRESS"]
+    assert excluded_for(test_db, "chest") == []
+    set_excludes(test_db, "glutes", [])
+    assert excluded_for(test_db, "glutes") == []
+
+
+def test_superset_sets_change_only_when_both_exercises_agree():
+    def build():
+        return {"workoutName": "Pierna ( fuerza)", "workoutSegments": [{"workoutSteps": [
+            _group(1, 4, [_step(2, "LEG_CURL", "WEIGHTED_LEG_CURL", 12, 100.0), _rest(3),
+                          _step(4, "CRUNCH", "WEIGHTED_LEG_EXTENSIONS", 12, 130.0), _rest(5)]),
+        ]}]}
+
+    curl = _plan_ex("WEIGHTED_LEG_CURL", "Weighted Leg Curl", 100, [10, 10, 10], 100.0, "10", "HOLD", sets=3)
+    agree = build()
+    apply_plan(agree, [curl, _plan_ex("WEIGHTED_LEG_EXTENSIONS", "Weighted Leg Extensions", 130, [11, 11, 11], 130.0, "11", "HOLD", sets=3)])
+    assert agree["workoutSegments"][0]["workoutSteps"][0]["numberOfIterations"] == 3
+
+    differ = build()
+    apply_plan(differ, [curl, _plan_ex("WEIGHTED_LEG_EXTENSIONS", "Weighted Leg Extensions", 130, [11, 11, 11, 11], 130.0, "11", "HOLD", sets=4)])
+    assert differ["workoutSegments"][0]["workoutSteps"][0]["numberOfIterations"] == 4

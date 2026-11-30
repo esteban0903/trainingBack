@@ -864,6 +864,29 @@ def delete_running_session(run_date: date, db: Session = Depends(get_db)):
     return {"deleted": run_date.isoformat()}
 
 
+class RoutineExcludesRequest(BaseModel):
+    exercises: List[str] = []
+
+
+@router.get("/routine/excludes")
+def get_routine_excludes(db: Session = Depends(get_db)):
+    """Exercises dropped for good from each gym day: {split: [exercise_key]}."""
+    from ..workouts.routine_rules import get_excludes
+
+    return get_excludes(db)
+
+
+@router.put("/routine/excludes/{split}")
+def set_routine_excludes(split: str, payload: RoutineExcludesRequest, db: Session = Depends(get_db)):
+    """Sets which exercises never go on that gym day (empty list = none). Plan and Garmin pushes follow it."""
+    from ..workouts.naming import SPLIT_BY_KEY
+    from ..workouts.routine_rules import set_excludes
+
+    if split not in SPLIT_BY_KEY:
+        raise HTTPException(status_code=400, detail=f"Unknown split '{split}'")
+    return set_excludes(db, split, payload.exercises)
+
+
 @router.get("/settings/app")
 def get_app_settings(db: Session = Depends(get_db)):
     return {"auto_send_running": get_auto_send(db)}

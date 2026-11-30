@@ -472,11 +472,14 @@ def _build_split_plan(db: Session, split: str, today: date, monday: date, runs: 
         patterns = movement_patterns(ex.name, group, ex.display_name)
         return any(i.started_on <= d <= (i.resolved_on or today) and zone_impact(i.zone, patterns) > 0 for i in all_injuries)
 
+    from ..workouts.routine_rules import excluded_for
+
+    excluded = set(excluded_for(db, split))  # exercises the user dropped from this day for good
     exercises_out = []
     for se, was_skipped in [(e, False) for e in ordered] + [(e, True) for e in skipped]:
         ex = se.exercise
         name_l = (ex.display_name or "").lower()
-        if "unknown" in name_l:
+        if "unknown" in name_l or (ex.name or "").upper() in excluded:
             continue
         rows = history_sessions(db, ex.id, before=start_of_today)
         if not rows:

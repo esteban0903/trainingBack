@@ -175,10 +175,39 @@ def _note(ex: Dict[str, Any], workout_weight: float = 0.0) -> str:
     return note[:NOTE_MAX_CHARS]
 
 
+def _set_iterations(working, key: str, workout_name: str, raw_max: Dict[str, float], sug: Dict[str, Any],
+                    by_key: Dict[str, Dict[str, Any]]) -> bool:
+    """
+    Sets the repeat count of the exercise's working block to the suggested sets.
+    Only when all working sets sit in one repeat block. In a superset the count is
+    shared, so it changes only if every exercise in the block asks for the same sets.
+    """
+    sets = int(sug.get("suggested_sets") or 0)
+    groups = {id(p): p for _, p in working if p is not None}
+    if sug.get("action") == "SKIP" or not 1 <= sets <= 10 or len(groups) != 1 or any(p is None for _, p in working):
+        return False
+    group = next(iter(groups.values()))
+    kids = [s for s, _ in _exec_steps(group.get("workoutSteps") or []) if _is_exercise(s)]
+    for s in kids:
+        other = resolve_exercise_info(_raw_of(s), s.get("category") or "", workout_name,
+                                      best_weight_lb=raw_max.get(_raw_of(s), 0.0))[0]
+        if other == key:
+            continue
+        o = (by_key.get(other) or {}).get("suggestion") or {}
+        if o.get("action") == "SKIP" or int(o.get("suggested_sets") or 0) != sets:
+            return False
+    if group.get("numberOfIterations") == sets:
+        return False
+    group["numberOfIterations"] = sets
+    group["endConditionValue"] = float(sets)
+    return True
+
+
 def apply_plan(workout: Dict[str, Any], exercises: List[Dict[str, Any]], description: Optional[str] = None) -> Dict[str, Any]:
     """
     Writes the plan into the workout (in place): working-set weight + target reps
-    + note. Returns a summary of what changed and what could not be matched.
+    + number of sets (when the exercise has its own repeat block) + note. Returns a
+    summary of what changed and what could not be matched.
     """
     name = workout.get("workoutName") or ""
     by_key = {e["exercise_key"]: e for e in exercises if e.get("exercise_key")}
@@ -233,6 +262,7 @@ def apply_plan(workout: Dict[str, Any], exercises: List[Dict[str, Any]], descrip
             if new_reps and (s.get("endCondition") or {}).get("conditionTypeKey") == "reps":
                 s["endConditionValue"] = float(new_reps)
             s["description"] = note
+        entry["sets_changed"] = _set_iterations(working, key, name, raw_max, sug, by_key)
         changes.append(entry)
 
     if description is not None:
@@ -398,6 +428,16 @@ def apply_overrides(workout: Dict[str, Any], overrides: Optional[Dict[str, Any]]
                 group["endConditionValue"] = float(sets)
             else:
                 result["warnings"].append(f"{key}: sets are separate steps in your Garmin workout, kept as built")
+        # The plan's note (target + UP/DOWN tag) no longer applies: rewrite it, keeping "last ...".
+        first, group = working[0]
+        n_sets = int(sets or (group or {}).get("numberOfIterations") or len(working))
+        n_reps = int(first.get("endConditionValue") or 0)
+        w = _weight_lb(first) or 0.0
+        last = next((p for p in (first.get("description") or "").split(" | ") if p.startswith("last ")), None)
+        note = f"{n_sets}x{n_reps} @ {w:g} lb" if w > 0 else f"{n_sets}x{n_reps} BW"
+        note = " | ".join([note] + ([last] if last else []) + ["edited in app"])[:NOTE_MAX_CHARS]
+        for s, _ in working:
+            s["description"] = note
         result["edited"].append(key)
 
     for item in overrides.get("add") or []:
@@ -505,9 +545,13 @@ def push_session(
     if load.get("notes"):
         desc += f" - {load['label']}: {', '.join(load['notes'])}"
     summary = apply_plan(workout, session_plan["exercises"], desc)
-    # exercises the plan skips today (very tired / injury) are taken out of the watch workout
+    # exercises the plan skips today (very tired / injury) are taken out of the watch workout,
+    # and so are the ones the user dropped from this day for good (routine_rules)
+    from ..workouts.routine_rules import excluded_for
+
     auto_skip = [e["exercise_key"] for e in session_plan["exercises"]
                  if e["suggestion"].get("action") == "SKIP" and e.get("exercise_key")]
+    auto_skip += [k for k in excluded_for(db, split) if k not in auto_skip]
     if auto_skip:
         removed = apply_overrides(workout, {"remove": auto_skip})
         summary["auto_removed"] = removed.get("removed", [])
