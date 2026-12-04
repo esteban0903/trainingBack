@@ -23,6 +23,7 @@ from ..activities.parser import (
 )
 from ..database.models import Activity, Exercise, SyncLog
 from ..workouts.naming import resolve_activity_naming
+from .token_store import keep_saved, restore_from_db, save_to_db
 
 logger = logging.getLogger("garmin_service")
 
@@ -41,8 +42,12 @@ class GarminService:
         if self.mock_mode:
             return None
 
+        token_path = get_tokenstore_path()
+        # another instance (or the local app) may have renewed the session meanwhile
+        if restore_from_db(token_path):
+            self.client = None
+
         if self.client is None:
-            token_path = get_tokenstore_path()
             email = os.getenv("GARMIN_EMAIL")
             password = os.getenv("GARMIN_PASSWORD")
 
@@ -57,6 +62,8 @@ class GarminService:
 
             try:
                 self.client = init_garmin_client(email, password, token_path)
+                keep_saved(self.client, token_path)
+                save_to_db(token_path)
             except Exception as e:
                 logger.error(f"Fallo al autenticar con Garmin Connect: {e}")
                 raise GarminSyncException(f"Garmin Connect authentication failed: {e}")

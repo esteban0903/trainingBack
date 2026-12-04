@@ -180,7 +180,8 @@ def _set_iterations(working, key: str, workout_name: str, raw_max: Dict[str, flo
     """
     Sets the repeat count of the exercise's working block to the suggested sets.
     Only when all working sets sit in one repeat block. In a superset the count is
-    shared, so it changes only if every exercise in the block asks for the same sets.
+    shared: it changes if every exercise in the block asks for the same sets, or goes
+    down to the highest of them when all ask for fewer than the block has.
     """
     sets = int(sug.get("suggested_sets") or 0)
     groups = {id(p): p for _, p in working if p is not None}
@@ -188,13 +189,19 @@ def _set_iterations(working, key: str, workout_name: str, raw_max: Dict[str, flo
         return False
     group = next(iter(groups.values()))
     kids = [s for s, _ in _exec_steps(group.get("workoutSteps") or []) if _is_exercise(s)]
+    wanted = [sets]
     for s in kids:
         other = resolve_exercise_info(_raw_of(s), s.get("category") or "", workout_name,
                                       best_weight_lb=raw_max.get(_raw_of(s), 0.0))[0]
         if other == key:
             continue
         o = (by_key.get(other) or {}).get("suggestion") or {}
-        if o.get("action") == "SKIP" or int(o.get("suggested_sets") or 0) != sets:
+        if o.get("action") == "SKIP" or not o.get("suggested_sets"):
+            return False
+        wanted.append(int(o["suggested_sets"]))
+    if len(set(wanted)) > 1:
+        sets = max(wanted)
+        if sets >= int(group.get("numberOfIterations") or 0):
             return False
     if group.get("numberOfIterations") == sets:
         return False
@@ -544,18 +551,21 @@ def push_session(
     desc = f"Auto plan for {target_date.isoformat()}"
     if load.get("notes"):
         desc += f" - {load['label']}: {', '.join(load['notes'])}"
-    summary = apply_plan(workout, session_plan["exercises"], desc)
-    # exercises the plan skips today (very tired / injury) are taken out of the watch workout,
-    # and so are the ones the user dropped from this day for good (routine_rules)
+    # exercises the user dropped from this day for good (routine_rules) leave first: otherwise a
+    # superset they shared would keep the partner from changing its number of sets
     from ..workouts.routine_rules import excluded_for
 
+    dropped = excluded_for(db, split)
+    removed = apply_overrides(workout, {"remove": dropped}).get("removed", []) if dropped else []
+    summary = apply_plan(workout, session_plan["exercises"], desc)
+    # exercises the plan skips today (very tired / injury) are taken out of the watch workout
     auto_skip = [e["exercise_key"] for e in session_plan["exercises"]
                  if e["suggestion"].get("action") == "SKIP" and e.get("exercise_key")]
-    auto_skip += [k for k in excluded_for(db, split) if k not in auto_skip]
     if auto_skip:
-        removed = apply_overrides(workout, {"remove": auto_skip})
-        summary["auto_removed"] = removed.get("removed", [])
-        workout["description"] = (desc + f" - skipped today: {len(summary['auto_removed'])}")[:500]
+        removed += apply_overrides(workout, {"remove": auto_skip}).get("removed", [])
+    if removed:
+        summary["auto_removed"] = removed
+        workout["description"] = (desc + f" - skipped today: {len(removed)}")[:500]
     if overrides:
         summary["edits"] = apply_overrides(workout, overrides)
         desc += " (edited in app)"

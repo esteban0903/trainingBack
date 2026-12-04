@@ -22,13 +22,13 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session, selectinload
 
-from ..database.models import Activity, AppMeta, Exercise, Injury, StrengthExercise, StrengthWorkout
+from ..database.models import Activity, AppMeta, Exercise, Injury, StrengthExercise, StrengthWorkout, SyncLog
 from ..injuries.protocol import PHASES, active_injuries, adjust_for_injuries, exercise_effect, running_advice
 from ..injuries.zones import movement_patterns, zone_impact, zone_label
 from ..recommendations.engine import _session_summary, build_set_plan, build_suggestion, history_sessions, long_history_sessions, with_reps
 from ..workouts.increments import min_weight, weight_increment
 from ..workouts.naming import DEFAULT_ROTATION, GYM_SPLITS, SPLIT_BY_KEY
-from .run_plan import LOWER_BODY_SPLITS, apply_running_context, get_runs, load_score, plan_week
+from .run_plan import LOWER_BODY_SPLITS, apply_running_context, get_runs, load_score, plan_week, run_volume_lookup
 
 LOOKBACK_WEEKS = 10
 
@@ -250,7 +250,23 @@ def get_today_plan(db: Session, today: Optional[date] = None, split: Optional[st
         "week": week["days"],
         "unscheduled": week["unscheduled"],
         "run_today": runs.get(today),
+        "data_status": data_status(db),
     }
+
+
+STALE_AFTER_HOURS = 26  # the sync runs once a day
+
+
+def data_status(db: Session, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Whether the loads come from fresh Garmin data (no error text: the plan is on a public link)."""
+    now = now or datetime.utcnow()
+    last = db.query(SyncLog).order_by(SyncLog.id.desc()).first()
+    ok = db.query(SyncLog).filter(SyncLog.status == "SUCCESS").order_by(SyncLog.id.desc()).first()
+    when = (ok.sync_end or ok.sync_start) if ok else None
+    failed = bool(last and last.status == "FAILED")
+    old = when is None or now - when > timedelta(hours=STALE_AFTER_HOURS)
+    return {"stale": bool(last) and (failed or old), "last_sync_failed": failed,
+            "last_ok": when.isoformat() + "Z" if when else None}
 
 
 IGNORED_GROUPS = {"Abs", "Other", "Cardio", None, ""}
@@ -327,10 +343,13 @@ def _past_fatigue_lookup(db: Session, split: str, today: date, gym_days: Optiona
             return None
         if "runs" not in state:  # loaded lazily, once
             state["runs"] = get_runs(db, start - timedelta(days=1), today, today)
+            state["volume"] = run_volume_lookup(db, start, today) if split in LOWER_BODY_SPLITS else None
             state["hist"] = load_history(db, datetime.combine(today, datetime.min.time())) if split in LOWER_BODY_SPLITS else None
         weekly = weekly_load_from_history(state["hist"], d) if state["hist"] is not None else None
         overlap = _overlap(gym_days, d, split_groups) if gym_days is not None and split_groups else None
-        level = load_score(state["runs"], d, split, wellness_context(db, d), weekly, gym_yesterday=overlap)["level"]
+        volume = state["volume"](d) if state["volume"] else None
+        level = load_score(state["runs"], d, split, wellness_context(db, d), weekly, gym_yesterday=overlap,
+                           volume=volume)["level"]
         cache[day_iso] = level
         return level
 
@@ -427,7 +446,8 @@ def _build_split_plan(db: Session, split: str, today: date, monday: date, runs: 
     gym_days = _gym_groups_by_day(db, today - timedelta(days=LOOKBACK_GYM_DAYS), today)
     wellness = wellness_context(db, today)
     weekly = weekly_running_load(db, today) if split in LOWER_BODY_SPLITS else None
-    load = load_score(runs, today, split, wellness, weekly,
+    volume = run_volume_lookup(db, today, today)(today) if split in LOWER_BODY_SPLITS else None
+    load = load_score(runs, today, split, wellness, weekly, volume=volume,
                       gym_yesterday=_overlap(gym_days, today, split_groups))  # only short notes reach the (public) API
     load["signals"] = _signals_used(wellness, runs, split)
     injuries = active_injuries(db, today)
@@ -491,7 +511,7 @@ def _build_split_plan(db: Session, split: str, today: date, monday: date, runs: 
         long_hist = [_session_summary(s, when) for s, when in long_history_sessions(db, ex.id, before=start_of_today)]
         suggestion = build_suggestion(summaries, weight_increment(ex.name), today=today, long_history=long_hist,
                                       min_w=min_weight(ex.name))
-        suggestion = apply_running_context(suggestion, load, last["weight"], last["reps_at_top"])
+        suggestion = apply_running_context(suggestion, load, last["weight"], last["reps_at_top"], ex.name)
         group = ex.metadata_info.muscle_group if ex.metadata_info else None
         suggestion = adjust_for_injuries(suggestion, exercise_effect(injuries, ex.name, group, ex.display_name), ex.name)
         suggestion["set_plan"] = build_set_plan(suggestion, last)

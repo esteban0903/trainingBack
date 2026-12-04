@@ -12,6 +12,7 @@ days, plus the runs already done (from Garmin), decide:
 Past days use the runs actually recorded; today and future days use the plan.
 """
 
+import json
 from datetime import date, datetime, timedelta
 from itertools import combinations, permutations
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -55,6 +56,12 @@ def _done_run_kind(act: Activity) -> str:
     return "easy"
 
 
+LONG_WORDS = ("larga", "largo", "long", "fondo")
+VOLUME_BUILD_RATIO = 1.25  # this week's km vs last week's: a bigger jump tires the legs
+SINGLE_LEG_WORDS = ("LUNGE", "STEP_UP", "STEP_CLIMB", "SPLIT_SQUAT")
+SINGLE_LEG_TIRED_SETS = 2
+
+
 def _run_entry(kind: str, source: str, note: Optional[str] = None, km: Optional[float] = None, activity_id: Optional[int] = None) -> Dict[str, Any]:
     meta = RUN_KINDS.get(kind, RUN_KINDS["easy"])
     return {
@@ -66,6 +73,8 @@ def _run_entry(kind: str, source: str, note: Optional[str] = None, km: Optional[
         "note": note,
         "distance_km": round(km, 1) if km else None,
         "activity_id": activity_id,
+        # the long run of the week, even when its distance doesn't make it a "long" run yet
+        "week_long": kind == "long" or any(w in (note or "").lower() for w in LONG_WORDS),
     }
 
 
@@ -75,7 +84,7 @@ def get_runs(db: Session, start: date, end: date, today: Optional[date] = None) 
     out: Dict[date, Dict[str, Any]] = {}
     for p in db.query(PlannedRun).filter(PlannedRun.run_date >= start, PlannedRun.run_date <= end).all():
         if p.run_date >= today:
-            out[p.run_date] = _run_entry(p.kind, "planned", p.note)
+            out[p.run_date] = _run_entry(p.kind, "planned", p.note or p.title)
     acts = (
         db.query(Activity)
         .filter(Activity.activity_type == "RUNNING")
@@ -221,6 +230,44 @@ def _weekly_load_points(weekly: Optional[Dict[str, Any]]) -> Tuple[int, List[str
     return 0, []
 
 
+def _bad_night(w: Optional[Dict[str, Any]]) -> bool:
+    """Woke up with far less energy than usual: no progression on leg days, whatever the rest says."""
+    if not w or w.get("body_battery_wake") is None:
+        return False
+    bb, base = w["body_battery_wake"], (w.get("baseline") or {}).get("body_battery_wake")
+    return bb < 40 or bool(base and bb <= base - 30)
+
+
+def run_volume_lookup(db: Session, start: date, today: date) -> Callable[[date], Optional[float]]:
+    """day -> running km of its week (done + still planned) divided by the km of the week before."""
+    first = start - timedelta(days=start.weekday() + 7)
+    last = today + timedelta(days=14)
+    done: Dict[date, float] = {}
+    for a in (db.query(Activity)
+              .filter(Activity.activity_type == "RUNNING")
+              .filter(Activity.start_time_local >= datetime.combine(first, datetime.min.time()))
+              .filter(Activity.start_time_local <= datetime.combine(today, datetime.max.time()))):
+        if a.running and a.running.distance_meters:
+            d = a.start_time_local.date()
+            done[d] = done.get(d, 0.0) + a.running.distance_meters / 1000.0
+    planned: Dict[date, float] = {}
+    for p in db.query(PlannedRun).filter(PlannedRun.run_date >= today, PlannedRun.run_date <= last):
+        try:
+            planned[p.run_date] = float(json.loads(p.workout_json or "{}").get("distance_km") or 0)
+        except (ValueError, TypeError):
+            continue
+
+    def lookup(day: date) -> Optional[float]:
+        monday = day - timedelta(days=day.weekday())
+        before = sum(done.get(monday - timedelta(days=i), 0.0) for i in range(1, 8))
+        if before <= 0:
+            return None
+        week = [monday + timedelta(days=i) for i in range(7)]
+        return sum(done[d] if d in done else planned.get(d, 0.0) for d in week) / before
+
+    return lookup
+
+
 def _level(score: int) -> Dict[str, str]:
     key = max(k for k in LEVELS if k <= score)
     code, label = LEVELS[key]
@@ -231,6 +278,7 @@ def load_score(
     runs: Dict[date, Dict[str, Any]], day: date, split: Optional[str], wellness: Optional[Dict[str, Any]] = None,
     weekly: Optional[Dict[str, Any]] = None,
     gym_yesterday: Optional[List[str]] = None,
+    volume: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
     Running fatigue for a gym split on `day` (0 = fresh). Only legs/glutes are affected.
@@ -256,9 +304,16 @@ def load_score(
         k_pts, k_notes = _weekly_load_points(weekly)
         score += k_pts
         notes.extend(k_notes)
-        if after and after["hard"]:
+        later = runs.get(day + timedelta(days=2))
+        if after and (after["hard"] or after.get("week_long")):
             score += 1
-            notes.append(f"{after['label']} tomorrow")
+            notes.append(f"{'Long run of the week' if after.get('week_long') else after['label']} tomorrow")
+        elif later and later.get("week_long"):
+            score += 1
+            notes.append("Long run of the week in 2 days")
+        if volume and volume >= VOLUME_BUILD_RATIO:
+            score += 1
+            notes.append(f"running volume up {round((volume - 1) * 100)}% on last week")
         if race_soon:
             score += 2
             notes.append("race in the next 2 days")
@@ -274,10 +329,23 @@ def load_score(
     score += w_pts
     notes.extend(w_notes)
     score = max(0, score)
-    return {"score": score, **_level(score), "notes": notes}
+    lower = split in LOWER_BODY_SPLITS
+    if lower and score < 2 and _bad_night(wellness):
+        score = 2
+        notes.append("rough night: no progression on a leg day")
+    return {"score": score, **_level(score), "notes": notes, "lower_body": lower}
 
 
-def apply_running_context(suggestion: Dict[str, Any], ctx: Dict[str, Any], last_weight: float, last_reps: List[int]) -> Dict[str, Any]:
+def _tired_sets(sets: int, exercise_key: Optional[str], level: str) -> int:
+    """Leg day while tired: single-leg work (lunges, step-ups: the sorest) goes down to 2 sets,
+    anything with 4 or more loses one."""
+    if any(w in (exercise_key or "").upper() for w in SINGLE_LEG_WORDS):
+        return min(sets, SINGLE_LEG_TIRED_SETS)
+    return sets - 1 if sets >= 4 else sets
+
+
+def apply_running_context(suggestion: Dict[str, Any], ctx: Dict[str, Any], last_weight: float, last_reps: List[int],
+                          exercise_key: Optional[str] = None) -> Dict[str, Any]:
     """Adjusts one exercise suggestion for running fatigue. Returns a new dict."""
     s = dict(suggestion)
     level = ctx["level"]
@@ -320,15 +388,23 @@ def apply_running_context(suggestion: Dict[str, Any], ctx: Dict[str, Any], last_
             "headline": f"⬇ {new_w:g} lb",
             "suggested_weight": new_w,
             "suggested_reps": s["suggested_reps"],
-            "suggested_sets": sets - 1 if sets >= 4 else sets,
+            "suggested_sets": _tired_sets(sets, exercise_key, level) if ctx.get("lower_body") else sets - 1 if sets >= 4 else sets,
         })
         reasons.append(f"Fatigue: {why}. One lighter day only ({new_w:g} lb, one set less, 2-3 reps in reserve). "
                        f"It doesn't change your working weight: next fresh day starts again from {work_w:g} lb.")
     else:
         reasons.append(f"Fatigue: {why}. Take it easy and stop 2 reps short of failure.")
 
+    sets_before = suggestion.get("suggested_sets") or 0
+    if level == "fatigued" and ctx.get("lower_body") and sets_before and s["action"] != "SKIP":
+        fewer = _tired_sets(sets_before, exercise_key, level)
+        if fewer < sets_before:
+            s["suggested_sets"] = fewer
+            reasons.append(f"Tired legs: {fewer} sets instead of {sets_before}.")
+
     s["reasons"] = reasons
-    changed = (s["action"], s["suggested_weight"], s["suggested_reps"]) != (original["action"], original["weight"], original["reps"])
+    changed = ((s["action"], s["suggested_weight"], s["suggested_reps"]) != (original["action"], original["weight"], original["reps"])
+               or s.get("suggested_sets") != suggestion.get("suggested_sets"))
     s["running_adjustment"] = {
         "level": level,
         "label": ctx["label"],
