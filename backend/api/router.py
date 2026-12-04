@@ -213,7 +213,8 @@ class WorkoutPushRequest(BaseModel):
     date: Optional[_Date] = None
     split: Optional[str] = None
     dry_run: bool = False
-    overrides: Optional[Dict[str, Any]] = None  # edits made in the app: {remove, edit, add}
+    overrides: Optional[Dict[str, Any]] = None  # edits made in the app: {remove, edit, add, warmups}
+    preview: bool = False  # build the workout (warm-ups included) without writing anything
 
 
 # --- Status and Sync Endpoints ---
@@ -906,7 +907,8 @@ def push_workout_to_garmin(payload: WorkoutPushRequest = WorkoutPushRequest(), d
         raise HTTPException(status_code=400, detail="Not available in mock mode")
     target = payload.date or (local_today() + timedelta(days=1))
     try:
-        return push_session(db, garmin_service._get_client(), target, payload.split, payload.dry_run, payload.overrides)
+        return push_session(db, garmin_service._get_client(), target, payload.split, payload.dry_run or payload.preview,
+                            payload.overrides, record=not payload.preview)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

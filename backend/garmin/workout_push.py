@@ -9,10 +9,10 @@ Garmin calendar so it shows up on the watch.
   workouts are never touched.
 * For each split, the most recently edited workout with that name is used
   ("Copia de ..." duplicates are ignored).
-* The workout structure stays as built: order, warm-ups, ramp-up sets,
-  supersets and rests. Only the working sets change: weight (always lb) and
-  target reps; each exercise gets a short note with sets x reps, last time and
-  the reason, since the number of sets is not changed.
+* The workout structure stays as built: order, supersets and rests. Working sets
+  get the weight (always lb), target reps, number of sets and a short note;
+  warm-ups follow the working weight, or are exactly what the user set up in the
+  app (workouts/warmups.py).
 * Every update is logged with a full backup of the workout as it was.
 """
 
@@ -26,6 +26,8 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
+from ..workouts.increments import min_weight, weight_increment
+from ..workouts.warmups import clean_sets, ramp, ramp_weight, rules_for, save_rules, sets_for_today
 from ..analytics.plan import get_today_plan
 from ..database.models import GarminWorkoutPush
 from ..workouts.naming import DEFAULT_ROTATION, _norm, classify_split_from_name
@@ -210,6 +212,115 @@ def _set_iterations(working, key: str, workout_name: str, raw_max: Dict[str, flo
     return True
 
 
+def _warmup_steps(items):
+    """
+    The warm-ups among the steps of one exercise (in workout order): steps marked as warm-up,
+    plus lighter ones done before the first working set (lighter sets after it are back-offs).
+    """
+    top = max([(_weight_lb(s) or 0.0) for s, _ in items] or [0.0])
+    out, started = [], False
+    for s, p in items:
+        kind = (s.get("stepType") or {}).get("stepTypeKey")
+        lighter = (_weight_lb(s) or 0.0) < top - 0.5
+        if kind == "interval" and not lighter:
+            started = True
+        elif kind == "warmup" or (not started and lighter):
+            out.append((s, p))
+    return out if started else []
+
+
+def _write_warmup(step: Dict[str, Any], weight: float, reps: Optional[int], n: int, total: int) -> None:
+    if weight > 0:
+        step["weightValue"] = float(weight)
+        step["weightUnit"] = dict(POUND_UNIT)
+    else:
+        step.pop("weightValue", None)
+        step.pop("weightUnit", None)
+    if reps:
+        if (step.get("endCondition") or {}).get("conditionTypeKey") != "reps":
+            step["endCondition"] = {"conditionTypeId": 10, "conditionTypeKey": "reps"}
+        step["endConditionValue"] = float(reps)
+    step["description"] = f"Calentamiento {n}/{total}" + (f": {weight:g} lb" if weight > 0 else "")
+
+
+def _ramp_warmups(warm, key: str, working_lb: float) -> None:
+    """Warm-up weights follow the day's working weight; their number and reps stay as built."""
+    weighted = [s for s, _ in warm if (_weight_lb(s) or 0.0) > 0]
+    if working_lb <= 0 or not weighted:
+        return
+    inc, floor = weight_increment(key), min_weight(key)
+    for i, (step, pct) in enumerate(zip(weighted, ramp(len(weighted)))):
+        _write_warmup(step, ramp_weight(pct, working_lb, inc, floor), None, i + 1, len(weighted))
+
+
+def _exercise_items(workout: Dict[str, Any]) -> Dict[str, list]:
+    """exercise key -> [(step, repeat block)] in workout order."""
+    name = workout.get("workoutName") or ""
+    steps = [(s, p) for s, p in _all_steps(workout) if _is_exercise(s)]
+    raw_max: Dict[str, float] = {}
+    for s, _ in steps:
+        raw_max[_raw_of(s)] = max(raw_max.get(_raw_of(s), 0.0), _weight_lb(s) or 0.0)
+    out: Dict[str, list] = {}
+    for s, p in steps:
+        out.setdefault(_step_key(s, name, raw_max), []).append((s, p))
+    return out
+
+
+def warmups_of(workout: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
+    """exercise key -> its warm-up sets one by one: [{weight (lb), reps}]."""
+    out = {}
+    for key, items in _exercise_items(workout).items():
+        rows = []
+        for s, p in _warmup_steps(items):
+            alone = p is not None and len([k for k, _ in _exec_steps(p.get("workoutSteps") or []) if _is_exercise(k)]) == 1
+            times = int(p.get("numberOfIterations") or 1) if alone else 1
+            reps = int(s.get("endConditionValue") or 0) if (s.get("endCondition") or {}).get("conditionTypeKey") == "reps" else 0
+            rows += [{"weight": round((_weight_lb(s) or 0.0) * 2) / 2, "reps": reps}] * times
+        out[key] = rows
+    return out
+
+
+def _working_weights(workout: Dict[str, Any]) -> Dict[str, float]:
+    return {k: round(max((_weight_lb(s) or 0.0) for s, _ in items) * 2) / 2
+            for k, items in _exercise_items(workout).items()}
+
+
+def set_warmups(workout: Dict[str, Any], key: str, rows: List[Dict[str, Any]]) -> bool:
+    """Replaces the warm-ups of an exercise with `rows` (empty = none). False if it isn't in the workout."""
+    items = _exercise_items(workout).get(key)
+    if not items:
+        return False
+    warm = _warmup_steps(items)
+    warm_ids = {id(s) for s, _ in warm}
+    working = next((s for s, _ in items if id(s) not in warm_ids), None)
+    if working is None:
+        return False
+    rest = next((k for _, p in warm if p is not None for k in p.get("workoutSteps") or []
+                 if (k.get("stepType") or {}).get("stepTypeKey") == "rest"), None)
+    rest = copy.deepcopy(rest) if rest else None
+    for seg in workout.get("workoutSegments") or []:
+        seg["workoutSteps"] = _prune(seg.get("workoutSteps") or [], lambda st: id(st) in warm_ids)
+
+    new = []
+    for i, row in enumerate(rows):
+        group = _new_group(workout, working.get("category") or "", working.get("exerciseName") or "", 1, int(row["reps"]), 0.0, "")
+        step = group["workoutSteps"][0]
+        step["stepType"] = {"stepTypeId": STEP_IDS["warmup"], "stepTypeKey": "warmup"}
+        _write_warmup(step, float(row["weight"]), int(row["reps"]), i + 1, len(rows))
+        if rest:
+            group["workoutSteps"][1] = {k: v for k, v in copy.deepcopy(rest).items() if k != "stepId"}
+        new.append(group)
+    for seg in workout.get("workoutSegments") or []:
+        top = seg.get("workoutSteps") or []
+        for i, node in enumerate(top):
+            inside = node is working or any(k is working for k, _ in _exec_steps(node.get("workoutSteps") or []))
+            if inside:
+                seg["workoutSteps"] = top[:i] + new + top[i:]
+                _renumber(workout)
+                return True
+    return False
+
+
 def apply_plan(workout: Dict[str, Any], exercises: List[Dict[str, Any]], description: Optional[str] = None) -> Dict[str, Any]:
     """
     Writes the plan into the workout (in place): working-set weight + target reps
@@ -247,6 +358,7 @@ def apply_plan(workout: Dict[str, Any], exercises: List[Dict[str, Any]], descrip
         ]
         if not working:
             continue
+        warm = _warmup_steps(items)  # found before the working weight changes
         note = _note(ex, top)
         new_reps = None if sug["action"] == "SKIP" else _top_reps(sug["suggested_reps"])
         before = working[0][0]
@@ -270,6 +382,8 @@ def apply_plan(workout: Dict[str, Any], exercises: List[Dict[str, Any]], descrip
                 s["endConditionValue"] = float(new_reps)
             s["description"] = note
         entry["sets_changed"] = _set_iterations(working, key, name, raw_max, sug, by_key)
+        if sug["action"] != "SKIP":
+            _ramp_warmups(warm, key, sug["suggested_weight"] if sug["suggested_weight"] > 0 else top)
         changes.append(entry)
 
     if description is not None:
@@ -391,6 +505,7 @@ def apply_overrides(workout: Dict[str, Any], overrides: Optional[Dict[str, Any]]
       remove: [exercise_key]                      -> exercise taken out of the routine
       edit:   {exercise_key: {sets, reps, weight}} -> its working sets (weight in lb)
       add:    [{category, exercise, sets, reps, weight}] -> new exercise at the end
+      warmups: {exercise_key: [{weight, reps}]}    -> exactly these warm-ups ([] = none, null = automatic)
     """
     result: Dict[str, Any] = {"removed": [], "edited": [], "added": [], "warnings": []}
     if not overrides:
@@ -445,6 +560,8 @@ def apply_overrides(workout: Dict[str, Any], overrides: Optional[Dict[str, Any]]
         note = " | ".join([note] + ([last] if last else []) + ["edited in app"])[:NOTE_MAX_CHARS]
         for s, _ in working:
             s["description"] = note
+        if weight is not None and float(weight) > 0:  # warm-ups follow the new weight
+            _ramp_warmups(_warmup_steps(items), key, float(weight))
         result["edited"].append(key)
 
     for item in overrides.get("add") or []:
@@ -462,6 +579,14 @@ def apply_overrides(workout: Dict[str, Any], overrides: Optional[Dict[str, Any]]
             break
         segs[0].setdefault("workoutSteps", []).append(group)
         result["added"].append(f"{cat}|{ex}")
+
+    for key, rows in (overrides.get("warmups") or {}).items():
+        if rows is None or key in remove:
+            continue
+        if set_warmups(workout, key, clean_sets(rows)):
+            result.setdefault("warmups", []).append(key)
+        else:
+            result["warnings"].append(f"{key}: not found in the Garmin workout, warm-ups not changed")
 
     _renumber(workout)
     return result
@@ -514,6 +639,7 @@ def push_session(
     split: Optional[str] = None,
     dry_run: bool = False,
     overrides: Optional[Dict[str, Any]] = None,
+    record: bool = True,
 ) -> Dict[str, Any]:
     """
     Updates the Garmin workout of the gym session planned for `target_date`
@@ -566,6 +692,13 @@ def push_session(
     if removed:
         summary["auto_removed"] = removed
         workout["description"] = (desc + f" - skipped today: {len(removed)}")[:500]
+    # warm-ups the user set up in the app (a choice sent right now wins; null = back to automatic)
+    chosen = (overrides or {}).get("warmups") or {}
+    rules = rules_for(db, split)
+    working = _working_weights(workout)
+    for key, rule in rules.items():
+        if key not in chosen:
+            set_warmups(workout, key, sets_for_today(rule, working.get(key) or 0.0))
     if overrides:
         summary["edits"] = apply_overrides(workout, overrides)
         desc += " (edited in app)"
@@ -588,6 +721,13 @@ def push_session(
         "load_context": load,
         **summary,
     }
+
+    result["warmups"] = warmups_of(workout)
+    result["custom_warmups"] = sorted(k for k in rules if k not in chosen)
+    final_working = _working_weights(workout)
+
+    if dry_run and not record:  # a preview for the editor: nothing is written anywhere
+        return {"status": "DRY_RUN", **result}
 
     if dry_run:
         log.status = "DRY_RUN"
@@ -632,6 +772,7 @@ def push_session(
 
     db.add(log)
     db.commit()
+    save_rules(db, split, chosen, final_working)
     return {"status": "SUCCESS", "message": log.message, "push_id": log.id, **result}
 
 

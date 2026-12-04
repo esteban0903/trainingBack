@@ -18,7 +18,7 @@ from datetime import date, datetime, timedelta
 from statistics import median
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from ..database.models import Activity, Exercise, StrengthExercise, StrengthWorkout
 from ..workouts.increments import DEFAULT_INCREMENT_LB, min_weight, step_drop, weight_increment
@@ -63,6 +63,7 @@ def _session_summary(se: StrengthExercise, when) -> Dict[str, Any]:
 def recent_sessions(db: Session, exercise_id: int, limit: int = 4, before=None) -> List[Tuple[StrengthExercise, Any]]:
     q = (
         db.query(StrengthExercise, Activity.start_time_local)
+        .options(selectinload(StrengthExercise.sets))  # one query for all sets, not one per session
         .join(StrengthWorkout, StrengthExercise.workout_id == StrengthWorkout.id)
         .join(Activity, StrengthWorkout.activity_id == Activity.id)
         .filter(StrengthExercise.exercise_id == exercise_id)
@@ -74,8 +75,13 @@ def recent_sessions(db: Session, exercise_id: int, limit: int = 4, before=None) 
 
 def history_sessions(db: Session, exercise_id: int, before=None) -> List[Tuple[StrengthExercise, Any]]:
     """Sessions of the last LOOKBACK_DAYS before `before` (newest first); at least the last 4."""
+    return recent_window(recent_sessions(db, exercise_id, limit=20, before=before), before)
+
+
+def recent_window(rows: List[Tuple[StrengthExercise, Any]], before=None) -> List[Tuple[StrengthExercise, Any]]:
+    """history_sessions out of rows already loaded (newest first)."""
     ref = before or datetime.now()
-    rows = recent_sessions(db, exercise_id, limit=20, before=before)
+    rows = rows[:20]
     since = ref - timedelta(days=LOOKBACK_DAYS)
     window = [r for r in rows if r[1] is not None and r[1] >= since]
     return window if len(window) >= 4 else rows[:4]

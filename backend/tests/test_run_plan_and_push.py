@@ -179,7 +179,7 @@ def test_apply_plan_updates_only_working_sets():
     out = apply_plan(workout, exercises, "Auto plan")
     steps = workout["workoutSegments"][0]["workoutSteps"]
     ramp, work, calf = steps[0]["workoutSteps"][0], steps[1]["workoutSteps"][0], steps[2]["workoutSteps"][0]
-    assert ramp["weightValue"] == 90.0 and ramp["description"] is None
+    assert ramp["weightValue"] == 120.0 and ramp["description"].startswith("Calentamiento")  # ramp follows the working weight
     assert work["weightValue"] == 240.0 and work["endConditionValue"] == 10.0
     assert work["description"] == "Hoy 240: 10-9-8-8 | Antes 230: 12-12-12-12 | +10 lb"
     assert calf["description"] == "Hoy 170: 12-12-11-11 | Antes 170: 12-12-10-10 | +1 rep"

@@ -17,7 +17,7 @@ from datetime import date, datetime, timedelta
 from itertools import combinations, permutations
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from ..database.models import Activity, PlannedRun
 from ..workouts.increments import step_drop
@@ -244,6 +244,7 @@ def run_volume_lookup(db: Session, start: date, today: date) -> Callable[[date],
     last = today + timedelta(days=14)
     done: Dict[date, float] = {}
     for a in (db.query(Activity)
+              .options(selectinload(Activity.running))
               .filter(Activity.activity_type == "RUNNING")
               .filter(Activity.start_time_local >= datetime.combine(first, datetime.min.time()))
               .filter(Activity.start_time_local <= datetime.combine(today, datetime.max.time()))):

@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session, selectinload
 from ..database.models import Activity, AppMeta, Exercise, Injury, StrengthExercise, StrengthWorkout, SyncLog
 from ..injuries.protocol import PHASES, active_injuries, adjust_for_injuries, exercise_effect, running_advice
 from ..injuries.zones import movement_patterns, zone_impact, zone_label
-from ..recommendations.engine import _session_summary, build_set_plan, build_suggestion, history_sessions, long_history_sessions, with_reps
+from ..recommendations.engine import _session_summary, build_set_plan, build_suggestion, recent_window, long_history_sessions, with_reps
 from ..workouts.increments import min_weight, weight_increment
 from ..workouts.naming import DEFAULT_ROTATION, GYM_SPLITS, SPLIT_BY_KEY
 from .run_plan import LOWER_BODY_SPLITS, apply_running_context, get_runs, load_score, plan_week, run_volume_lookup
@@ -501,14 +501,15 @@ def _build_split_plan(db: Session, split: str, today: date, monday: date, runs: 
         name_l = (ex.display_name or "").lower()
         if "unknown" in name_l or (ex.name or "").upper() in excluded:
             continue
-        rows = history_sessions(db, ex.id, before=start_of_today)
+        long_rows = long_history_sessions(db, ex.id, before=start_of_today)  # one query for both views
+        rows = recent_window(long_rows, start_of_today)
         if not rows:
             continue
         summaries = with_reps([_session_summary(s, when) for s, when in rows])
         for summ in summaries:
             summ["fatigue"] = "injury" if _hurt_then(ex, summ["date"]) else past_fatigue(summ["date"])
         last = summaries[0]
-        long_hist = [_session_summary(s, when) for s, when in long_history_sessions(db, ex.id, before=start_of_today)]
+        long_hist = [_session_summary(s, when) for s, when in long_rows]
         suggestion = build_suggestion(summaries, weight_increment(ex.name), today=today, long_history=long_hist,
                                       min_w=min_weight(ex.name))
         suggestion = apply_running_context(suggestion, load, last["weight"], last["reps_at_top"], ex.name)

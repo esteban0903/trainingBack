@@ -254,7 +254,10 @@ def load_history(db: Session, before: datetime, exclude_id: Optional[int] = None
 
 
 def _planned_for(db: Session, day: date) -> Optional[Dict[str, Any]]:
-    row = db.query(PlannedRun).filter(PlannedRun.run_date == day).first()
+    return _planned_info(db.query(PlannedRun).filter(PlannedRun.run_date == day).first())
+
+
+def _planned_info(row: Optional[PlannedRun]) -> Optional[Dict[str, Any]]:
     if not row:
         return None
     session = json.loads(row.workout_json) if row.workout_json else None
@@ -411,9 +414,11 @@ def analyze_many(db: Session, acts: Iterable[Activity]) -> Dict[int, Dict[str, A
     if not acts:
         return {}
     hist_all = load_history(db, acts[-1].start_time_local + timedelta(seconds=1))
+    days = {a.start_time_local.date() for a in acts}
+    planned = {p.run_date: p for p in db.query(PlannedRun).filter(PlannedRun.run_date.in_(days))}
     out = {}
     for a in acts:
         before = [h for h in hist_all.runs if h.start_time_local < a.start_time_local
                   and h.start_time_local >= a.start_time_local - timedelta(days=HISTORY_DAYS)]
-        out[a.id] = analyze(a, History(before), _planned_for(db, a.start_time_local.date()))
+        out[a.id] = analyze(a, History(before), _planned_info(planned.get(a.start_time_local.date())))
     return out
