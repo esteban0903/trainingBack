@@ -127,6 +127,8 @@ def _history(sessions: List[Dict[str, Any]], weight: float, lo: int) -> Dict[str
 FATIGUE_LEVELS = ("fatigued", "heavy", "injury")  # "injury": done lighter while an injury limited it
 DIP_TOLERANCE = 0.97  # a fatigue-day session within 3% of his best e1RM still counts as real progress data
 BREAK_DAYS = 28       # this long without an exercise = a real break (detraining), not a skipped week
+STALE_DIPS = 3        # this many lighter sessions in a row, with the reference this old
+STALE_REFERENCE_DAYS = 28  # = that weight is no longer his level
 LONG_BEST_DAYS = 180  # "your level" for climbing back: best credible weight of the last ~6 months
 
 # days without the exercise -> share of the working weight to start from (rounded down to the plates)
@@ -171,7 +173,18 @@ def drop_fatigue_dips(sessions: List[Dict[str, Any]]) -> Tuple[List[Dict[str, An
     kept = list(reversed(kept_old_first))
     if not kept:  # never happens (the oldest one is always kept), but stay safe
         return sessions, []
-    return kept, list(reversed(dropped))
+    dropped = list(reversed(dropped))
+    # Weeks of lighter sessions: don't jump back to a weight he has not touched since. The best of
+    # the recent ones becomes the reference again (not simply the last, which would ratchet down).
+    recent = sessions[:STALE_DIPS]
+    last_day, ref_day = _d(sessions[0].get("date")), _d(kept[0].get("date"))
+    if (len(recent) == STALE_DIPS and all(s in dropped for s in recent)
+            and last_day and ref_day and (last_day - ref_day).days >= STALE_REFERENCE_DAYS):
+        real = max(recent, key=lambda s: round(_best_e1rm(s)))  # ties: the newest
+        # heavier ones from before must not count as "last time" (it would retry that weight)
+        kept = [real] + [s for s in kept if s["weight"] <= real["weight"]]
+        dropped = [s for s in dropped if s is not real]
+    return kept, dropped
 
 
 def all_time_stats(long_history: List[Dict[str, Any]], today: Optional[date] = None) -> Optional[Dict[str, Any]]:

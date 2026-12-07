@@ -116,4 +116,27 @@ def recompute_workout_aggregates(workout) -> None:
 def set_signature(strength_exercise) -> Tuple[List[float], List[int]]:
     """Working weights and reps lists, in order (handy for comparisons/UI)."""
     work = sorted(working_sets(strength_exercise.sets), key=lambda s: s.set_order or 0)
-    return ([float(s.weight_kg or 0.0) for s in work], [int(s.reps or 0) for s in work])
+    return _without_empty_sets(work)
+
+
+def _without_empty_sets(work) -> Tuple[List[float], List[int]]:
+    """
+    A set logged with 0 reps among real ones is a watch slip, not work:
+      * at the top weight and followed by another top set: the reps were not counted,
+        it takes the next set's reps (250x0, 250x12 => 12, 12);
+      * anywhere else: a false start, dropped. The warm-ups that came after it are then
+        leading sets again (250x0, 130x8, 190x10, 250x12 x4 => four working sets).
+    """
+    weights = [float(s.weight_kg or 0.0) for s in work]
+    reps = [int(s.reps or 0) for s in work]
+    if all(r > 0 for r in reps) or not any(r > 0 for r in reps):
+        return weights, reps
+    top = max(w for w, r in zip(weights, reps) if r > 0)
+    for i in range(len(reps) - 2, -1, -1):
+        if reps[i] == 0 and weights[i] == top and weights[i + 1] == top:
+            reps[i] = reps[i + 1]
+    done = [(w, r, s) for w, r, s in zip(weights, reps, work) if r > 0]
+    flags = detect_warmup_flags([(w, r) for w, r, _ in done])
+    kept = [(w, r) for (w, r, s), warm in zip(done, flags)
+            if not warm or (s.set_type_source or "").upper() == "USER"]
+    return [w for w, _ in kept], [r for _, r in kept]
