@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy.orm import Session
 
 from ..database.models import AppMeta
+from .naming import parts_of
 
 RULES_KEY = "warmup_rules"
 MAX_WARMUPS = 8
@@ -62,7 +63,12 @@ def _all(db: Session) -> Dict[str, Any]:
 
 
 def rules_for(db: Session, split: str) -> Dict[str, Dict[str, Any]]:
-    return _all(db).get(split) or {}
+    """Saved warm-ups of a gym day; a combined day (chest+back) uses those of each of its splits."""
+    data = _all(db)
+    out: Dict[str, Dict[str, Any]] = {}
+    for p in parts_of(split) or [split]:
+        out.update(data.get(p) or {})
+    return out
 
 
 def save_rules(db: Session, split: str, edits: Dict[str, Optional[list]], working: Dict[str, float]) -> None:

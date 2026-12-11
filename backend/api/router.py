@@ -39,7 +39,7 @@ from ..analytics.manual import (
     store_photo,
     to_full_dict as manual_to_dict,
 )
-from ..analytics.plan import WEEKDAY_NAMES, get_rotation, get_schedule, get_today_plan, set_rotation, set_schedule
+from ..analytics.plan import WEEKDAY_NAMES, get_rotation, get_schedule, get_today_plan, set_day_override, set_rotation, set_schedule
 from ..analytics.run_plan import RUN_KINDS, planned_run_dict, planned_runs_payload, replace_planned_runs
 from ..running.sessions import (
     delete_session,
@@ -1178,6 +1178,36 @@ class RotationPayload(BaseModel):
 # --- Fixed training week (Settings): Monday..Sunday -> split or rest ---
 class SchedulePayload(BaseModel):
     schedule: Optional[List[Optional[str]]] = Field(None, description="7 entries, Monday..Sunday; null = rest")
+
+
+class DayPlanPayload(BaseModel):
+    date: str = Field(..., description="YYYY-MM-DD")
+    splits: Optional[List[str]] = Field(None, description="1-2 gym splits; [] = rest; null = back to the usual week")
+
+
+class AssistPayload(BaseModel):
+    exercise_key: str
+    lb: float = Field(..., ge=0, description="lb of machine assistance; 0 = none")
+
+
+@router.put("/exercises/assist")
+def put_exercise_assist(payload: AssistPayload, db: Session = Depends(get_db)):
+    """Marks an exercise as machine-assisted (assisted dips...) with that many lb of assistance."""
+    from ..workouts.assist import set_assist
+
+    return {"assisted": set_assist(db, payload.exercise_key, payload.lb)}
+
+
+@router.put("/plan/day")
+def put_day_plan(payload: DayPlanPayload, db: Session = Depends(get_db)):
+    """What to train on one specific date (e.g. chest + back on Wednesday), on top of the usual week."""
+    try:
+        day = datetime.strptime(payload.date[:10], "%Y-%m-%d").date()
+        saved = set_day_override(db, day, payload.splits)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    db.commit()
+    return {"overrides": saved}
 
 
 @router.get("/settings/schedule")

@@ -54,10 +54,42 @@ def classify_split_from_name(name: Optional[str]) -> Optional[str]:
     n = _norm(name)
     if not n:
         return None
-    for key, words in _SPLIT_KEYWORDS:
-        if any(w in n for w in words):
-            return key
-    return None
+    hits = [key for key, words in _SPLIT_KEYWORDS if any(w in n for w in words)]
+    if not hits:
+        return None
+    if hits[0] in ("recovery", "upper"):
+        return hits[0]
+    return combo_key(hits) if len(hits) > 1 else hits[0]  # "Pecho + Espalda" -> chest+back
+
+
+# ---------------- Combined days (two splits in one session) ----------------
+
+COMBO_SEP = "+"
+MAX_PARTS = 2
+
+
+def parts_of(key: Optional[str]) -> List[str]:
+    """'chest+back' -> ['chest', 'back']; a single split -> [split]; None -> []."""
+    return [p for p in (key or "").split(COMBO_SEP) if p]
+
+
+def combo_key(parts: Iterable[str]) -> Optional[str]:
+    """Canonical key of one or two gym splits (usual order: chest, legs, back, glutes, shoulders)."""
+    wanted = {p for p in parts if p in DEFAULT_ROTATION}
+    ordered = [k for k in DEFAULT_ROTATION if k in wanted][:MAX_PARTS]
+    return COMBO_SEP.join(ordered) if ordered else None
+
+
+def meta_for(key: Optional[str]) -> Optional[Dict[str, str]]:
+    """label / short / emoji of a split or of a combined day."""
+    parts = parts_of(key)
+    if not parts or any(p not in SPLIT_BY_KEY for p in parts):
+        return None
+    if len(parts) == 1:
+        return SPLIT_BY_KEY[parts[0]]
+    metas = [SPLIT_BY_KEY[p] for p in parts]
+    return {"key": key, "label": " + ".join(m["label"] for m in metas), "short": " + ".join(m["short"] for m in metas),
+            "emoji": "".join(m["emoji"] for m in metas)}
 
 
 def classify_split_from_exercises(exercises: Iterable[Tuple[str, str]]) -> Optional[str]:
@@ -94,8 +126,9 @@ def pretty_strength_name(split: Optional[str], original: Optional[str]) -> str:
         if "tibial" in n:
             return "Tibialis Recovery"
         return "Recovery Session"
-    if split and split in SPLIT_BY_KEY:
-        return SPLIT_BY_KEY[split]["label"]
+    meta = meta_for(split)
+    if meta:
+        return meta["label"]
     return (original or "Strength Session").strip() or "Strength Session"
 
 
@@ -176,6 +209,4 @@ def resolve_activity_naming(
 
 
 def split_meta(key: Optional[str]) -> Optional[Dict[str, str]]:
-    if not key:
-        return None
-    return SPLIT_BY_KEY.get(key)
+    return meta_for(key) if key else None

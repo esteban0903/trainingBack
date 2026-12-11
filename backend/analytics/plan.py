@@ -27,8 +27,8 @@ from ..injuries.protocol import PHASES, active_injuries, adjust_for_injuries, ex
 from ..injuries.zones import movement_patterns, zone_impact, zone_label
 from ..recommendations.engine import _session_summary, build_set_plan, build_suggestion, recent_window, long_history_sessions, with_reps
 from ..workouts.increments import min_weight, weight_increment
-from ..workouts.naming import DEFAULT_ROTATION, GYM_SPLITS, SPLIT_BY_KEY
-from .run_plan import LOWER_BODY_SPLITS, apply_running_context, get_runs, load_score, plan_week, run_volume_lookup
+from ..workouts.naming import DEFAULT_ROTATION, GYM_SPLITS, MAX_PARTS, SPLIT_BY_KEY, combo_key, meta_for, parts_of
+from .run_plan import GYM_WEEKDAYS, LOWER_BODY_SPLITS, apply_running_context, get_runs, load_score, plan_week, run_volume_lookup
 
 LOOKBACK_WEEKS = 10
 
@@ -150,6 +150,64 @@ def set_schedule(db: Session, days: Optional[List[Optional[str]]]) -> Optional[L
     return days if days and any(days) else None
 
 
+OVERRIDES_KEY = "gym_day_overrides"
+KEEP_OVERRIDES_DAYS = 45
+
+
+def get_day_overrides(db: Session) -> Dict[str, List[str]]:
+    """
+    What the user chose for a specific date, on top of the usual week: {"2026-12-09": ["chest", "back"],
+    "2026-12-11": []}. A list of 1-2 gym splits; an empty list = rest that day.
+    """
+    row = db.get(AppMeta, OVERRIDES_KEY)
+    try:
+        saved = json.loads(row.value) if row and row.value else {}
+    except ValueError:
+        return {}
+    out: Dict[str, List[str]] = {}
+    for iso, parts in (saved.items() if isinstance(saved, dict) else []):
+        try:
+            date.fromisoformat(iso)
+        except ValueError:
+            continue
+        if isinstance(parts, list):
+            key = combo_key(parts)
+            out[iso] = parts_of(key)
+    return out
+
+
+def set_day_override(db: Session, day: date, splits: Optional[List[str]]) -> Dict[str, List[str]]:
+    """splits: 1-2 gym splits, [] = rest that day, None = back to the usual week."""
+    data = get_day_overrides(db)
+    if splits is None:
+        data.pop(day.isoformat(), None)
+    else:
+        for k in splits:
+            if k not in DEFAULT_ROTATION:
+                raise ValueError(f"Unknown split: {k}")
+        if len(set(splits)) > MAX_PARTS:
+            raise ValueError(f"At most {MAX_PARTS} splits in one day")
+        data[day.isoformat()] = parts_of(combo_key(splits))
+    cutoff = (date.today() - timedelta(days=KEEP_OVERRIDES_DAYS)).isoformat()
+    data = {k: v for k, v in data.items() if k >= cutoff}
+    row = db.get(AppMeta, OVERRIDES_KEY)
+    if row is None:
+        db.add(AppMeta(key=OVERRIDES_KEY, value=json.dumps(data)))
+    else:
+        row.value = json.dumps(data)
+    return data
+
+
+def normalize_split(split: Optional[str]) -> Optional[str]:
+    """A valid split key ('chest') or combined day ('chest+back', either order); None if it is neither."""
+    parts = parts_of(split)
+    if len(parts) == 1 and parts[0] in SPLIT_BY_KEY:
+        return parts[0]
+    if 2 <= len(parts) and all(p in DEFAULT_ROTATION for p in parts):
+        return combo_key(parts)
+    return None
+
+
 def get_today_plan(db: Session, today: Optional[date] = None, split: Optional[str] = None) -> Dict[str, Any]:
     today = today or date.today()
     monday = _week_monday(today)
@@ -175,35 +233,48 @@ def get_today_plan(db: Session, today: Optional[date] = None, split: Optional[st
         rotation = get_rotation(db)
     this_week = [a for a in acts if a.start_time_local.date() >= monday]
     done_this_week: Dict[str, Activity] = {}
-    for a in this_week:
-        if a.workout_split:
-            done_this_week[a.workout_split] = a
+    for a in this_week:  # a combined day (chest+back) counts for each of its splits
+        for p in parts_of(a.workout_split):
+            done_this_week[p] = a
     done_today = [a for a in this_week if a.start_time_local.date() == today]
 
     last_by_split: Dict[str, Activity] = {}
     for a in acts:
-        if a.workout_split:
-            last_by_split[a.workout_split] = a
+        for p in parts_of(a.workout_split):
+            last_by_split[p] = a
 
     pending = [k for k in rotation if k not in done_this_week]
 
     # Rolling rotation: anchored on the last rotation split actually trained.
-    anchor = next((a for a in reversed(acts) if a.workout_split in rotation), None)
-    anchor_split = anchor.workout_split if anchor else None
+    anchor = next((a for a in reversed(acts) if any(p in rotation for p in parts_of(a.workout_split))), None)
+    anchor_split = None
+    if anchor:  # a combined day: the rotation goes on after its last split
+        anchor_split = max((p for p in parts_of(anchor.workout_split) if p in rotation), key=rotation.index)
     anchor_date = anchor.start_time_local.date() if anchor else None
 
+    overrides = get_day_overrides(db)
+
     def cycle_for(d: date) -> Optional[str]:
+        chosen_for_day = overrides.get(d.isoformat())
+        if chosen_for_day is not None:  # picked in the app for this exact date ([] = rest)
+            return combo_key(chosen_for_day)
         if schedule:
             return schedule[d.weekday()]  # None = rest day
         return cycle_split(rotation, anchor_split, anchor_date, d)
+
+    week_days = {monday + timedelta(days=i) for i in range(7)}
+    extra_days = {date.fromisoformat(k).weekday() for k in overrides if date.fromisoformat(k) in week_days}
 
     week = plan_week(
         db, today, rotation,
         {k: a.start_time_local.date() for k, a in done_this_week.items()},
         bool(done_today),
         cycle_for=cycle_for,
-        gym_weekdays=tuple(range(7)) if schedule else None,
+        gym_weekdays=tuple(range(7)) if schedule else (tuple(sorted(set(GYM_WEEKDAYS) | extra_days)) if extra_days else None),
     )
+    for d in week["days"]:
+        d["override"] = overrides.get(d["date"])  # what was picked for this date (None = the usual week)
+        d["default"] = schedule[date.fromisoformat(d["date"]).weekday()] if schedule else None
     runs = get_runs(db, today - timedelta(days=1), today + timedelta(days=2), today)
     suggested = cycle_for(today)  # already trained today -> the next one in the rotation
 
@@ -221,10 +292,10 @@ def get_today_plan(db: Session, today: Optional[date] = None, split: Optional[st
             "done_on": done_act.start_time_local.date().isoformat() if done_act else None,
             "done_activity_id": done_act.id if done_act else None,
             "last_session_date": last_act.start_time_local.date().isoformat() if last_act else None,
-            "is_suggested": k == suggested,
+            "is_suggested": k in parts_of(suggested),
         })
 
-    chosen = split if split in SPLIT_BY_KEY else suggested
+    chosen = normalize_split(split) or suggested
     plan = _build_split_plan(db, chosen, today, monday, runs) if chosen else None
 
     days_left = 6 - today.weekday()  # including today: days_left + 1
@@ -245,7 +316,8 @@ def get_today_plan(db: Session, today: Optional[date] = None, split: Optional[st
         "selected_split": chosen,
         "mode": "schedule" if schedule else "rotation",
         "schedule": schedule,
-        "rest_day": bool(schedule) and suggested is None,
+        "rest_day": (bool(schedule) or today.isoformat() in overrides) and suggested is None,
+        "overrides": {k: v for k, v in overrides.items() if date.fromisoformat(k) in week_days},
         "plan": plan,
         "week": week["days"],
         "unscheduled": week["unscheduled"],
@@ -417,7 +489,41 @@ def trim_for_fatigue(exercises: List[Dict[str, Any]], load: Dict[str, Any]) -> b
 
 
 def _build_split_plan(db: Session, split: str, today: date, monday: date, runs: Dict[date, Dict[str, Any]]) -> Dict[str, Any]:
+    parts = parts_of(split)
+    if len(parts) > 1:
+        return _combined_plan(db, split, parts, today, monday, runs)
+    return _build_single_plan(db, split, today, monday, runs)
+
+
+def _combined_plan(db: Session, split: str, parts: List[str], today: date, monday: date,
+                   runs: Dict[date, Dict[str, Any]]) -> Dict[str, Any]:
+    """Two splits in one session: each one's own plan (exercises, loads, fatigue), one after the other."""
+    plans = [_build_single_plan(db, p, today, monday, runs) for p in parts]
+    meta = meta_for(split)
+    loads = [p["load_context"] for p in plans]
+    load = dict(max(loads, key=lambda l: l["score"]))  # the session is as tired as its most tired part
+    notes: List[str] = []
+    for l in loads:
+        notes += [n for n in l.get("notes") or [] if n not in notes]
+    load["notes"] = notes
+    exercises = [e for p in plans for e in p["exercises"]]
+    return {
+        "split": split,
+        "label": meta["label"],
+        "emoji": meta["emoji"],
+        "parts": [{"split": p["split"], "label": p["label"], "emoji": p["emoji"], "exercises": len(p["exercises"])} for p in plans],
+        "reference_session": next((p["reference_session"] for p in plans if p.get("reference_session")), None),
+        "load_context": load,
+        "rest_suggested": any(p.get("rest_suggested") for p in plans),
+        "exercises": exercises,
+    }
+
+
+def _build_single_plan(db: Session, split: str, today: date, monday: date, runs: Dict[date, Dict[str, Any]]) -> Dict[str, Any]:
     meta = SPLIT_BY_KEY[split]
+    from ..workouts.assist import get_assist
+
+    assisted = get_assist(db)
     start_of_today = datetime.combine(today, datetime.min.time())
     from ..garmin.wellness import wellness_context
     from ..running.effort import weekly_running_load
@@ -525,6 +631,8 @@ def _build_split_plan(db: Session, split: str, today: date, monday: date, runs: 
             "muscle_group": ex.metadata_info.muscle_group if ex.metadata_info else "Other",
             "image_url": _image_for(db, ex),
             "skipped_last_time": was_skipped,
+            "assist_lb": assisted.get(ex.name.upper()),
+            "part": split,
             "last": last,
             "previous": prev,
             "weight_change_vs_previous": delta,

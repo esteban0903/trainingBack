@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from ..database.models import Activity, PlannedRun
 from ..workouts.increments import step_drop
-from ..workouts.naming import DEFAULT_ROTATION, SPLIT_BY_KEY
+from ..workouts.naming import DEFAULT_ROTATION, SPLIT_BY_KEY, combo_key, meta_for, parts_of
 
 RUN_KINDS: Dict[str, Dict[str, Any]] = {
     "easy": {"label": "Easy run", "emoji": "🟢", "hard": False},
@@ -416,6 +416,12 @@ def apply_running_context(suggestion: Dict[str, Any], ctx: Dict[str, Any], last_
     return s
 
 
+def _load_part(split: str) -> str:
+    """The part of a (possibly combined) day that decides its running fatigue: the leg/glute one."""
+    parts = parts_of(split)
+    return next((p for p in parts if p in LOWER_BODY_SPLITS), parts[0] if parts else split)
+
+
 def plan_week(
     db: Session,
     today: date,
@@ -469,17 +475,17 @@ def plan_week(
     days_out = []
     for i in range(7):
         d = monday + timedelta(days=i)
-        done_split = next((s for s, dd in done_this_week.items() if dd == d), None)
+        done_split = combo_key([s for s, dd in done_this_week.items() if dd == d]) or None
         split = done_split or assigned.get(d)
         gym = None
         if split:
-            meta = SPLIT_BY_KEY[split]
+            meta = meta_for(split)
             gym = {
                 "split": split,
                 "short": meta["short"],
                 "emoji": meta["emoji"],
                 "status": "done" if done_split else "suggested",
-                "load": load_score(runs, d, split),
+                "load": load_score(runs, d, _load_part(split)),
             }
         days_out.append({
             "date": d.isoformat(),

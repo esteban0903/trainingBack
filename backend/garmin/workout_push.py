@@ -30,7 +30,8 @@ from ..workouts.increments import min_weight, weight_increment
 from ..workouts.warmups import clean_sets, ramp, ramp_weight, rules_for, save_rules, sets_for_today
 from ..analytics.plan import get_today_plan
 from ..database.models import GarminWorkoutPush
-from ..workouts.naming import DEFAULT_ROTATION, _norm, classify_split_from_name
+from ..database.models import AppMeta
+from ..workouts.naming import DEFAULT_ROTATION, _norm, classify_split_from_name, parts_of
 from ..workouts.rules import resolve_exercise_info
 
 logger = logging.getLogger("garmin_workout_push")
@@ -144,6 +145,9 @@ def _note(ex: Dict[str, Any], workout_weight: float = 0.0) -> str:
             return "SALTAR hoy - mucho cansancio"
         inj = sug.get("injury_adjustment") or {}
         return f"SALTAR hoy - lesion ({inj.get('label', 'ver app')})"[:NOTE_MAX_CHARS]
+    assist = ex.get("assist_lb")
+    if assist:  # machine-assisted: the weight is what the machine takes off
+        return f"Asistido {assist:g} lb | {sug.get('suggested_sets', '')}x{sug.get('suggested_reps', '')}"[:NOTE_MAX_CHARS]
     plan = sug.get("set_plan")
     if not plan or (sug.get("suggested_weight", 0) <= 0 < workout_weight):
         plan = build_set_plan(sug, last, workout_weight)
@@ -632,6 +636,90 @@ def _routine_before_removals(db: Session, workout_id: int) -> Optional[Dict[str,
     return json.loads(base) if base else None
 
 
+# ---------------- Combined days (two routines in one Garmin workout) ----------------
+
+COMBO_IDS_KEY = "combo_workouts"
+_NEW_WORKOUT_DROP = ("workoutId", "ownerId", "createdDate", "updatedDate", "author", "stepId")
+
+
+def _combo_ids(db: Session) -> Dict[str, int]:
+    row = db.get(AppMeta, COMBO_IDS_KEY)
+    try:
+        data = json.loads(row.value) if row and row.value else {}
+    except ValueError:
+        return {}
+    return {k: int(v) for k, v in data.items() if isinstance(data, dict) and v}
+
+
+def _save_combo_id(db: Session, split: str, workout_id: int) -> None:
+    data = _combo_ids(db)
+    data[split] = int(workout_id)
+    row = db.get(AppMeta, COMBO_IDS_KEY)
+    if row is None:
+        db.add(AppMeta(key=COMBO_IDS_KEY, value=json.dumps(data)))
+    else:
+        row.value = json.dumps(data)
+
+
+def _strip_ids(node: Any) -> None:
+    """A workout built from others is a new one: none of their ids."""
+    if isinstance(node, dict):
+        for k in _NEW_WORKOUT_DROP:
+            node.pop(k, None)
+        for v in node.values():
+            _strip_ids(v)
+    elif isinstance(node, list):
+        for v in node:
+            _strip_ids(v)
+
+
+def _combo_routine(db: Session, client, templates: Dict[str, Dict[str, Any]], split: str, parts: List[str]) -> Dict[str, Any]:
+    """
+    One workout with the routine of each part, one after the other (chest, then back). Built again from the
+    user's own routines every time, so changes to them show up; the Garmin workout it is saved in (made
+    the first time, then updated) is the combined one, never the originals.
+    """
+    loaded, names = [], []
+    for p in parts:
+        tpl = templates.get(p)
+        if not tpl:
+            return {"error": f"No Garmin workout found for '{p}'."}
+        wid = int(tpl["workoutId"])
+        loaded.append(_routine_before_removals(db, wid) or client.get_workout_by_id(wid))
+        names.append(tpl.get("workoutName") or p)
+    base = copy.deepcopy(loaded[0])
+    base["workoutName"] = " + ".join(names)[:80]
+    segment = (base.get("workoutSegments") or [{}])[0]
+    for other in loaded[1:]:
+        segment["workoutSteps"] = list(segment.get("workoutSteps") or []) + copy.deepcopy(
+            ((other.get("workoutSegments") or [{}])[0]).get("workoutSteps") or [])
+    _strip_ids(base)
+    _renumber(base)
+    workout_id = _combo_ids(db).get(split)
+    backup = None
+    if workout_id:
+        try:
+            backup = client.get_workout_by_id(workout_id)
+        except Exception:  # deleted in Garmin Connect: it will be created again
+            workout_id = None
+    return {"workout": base, "workout_id": workout_id, "backup": backup or copy.deepcopy(base)}
+
+
+def _send_combo(db: Session, client, split: str, workout: Dict[str, Any], workout_id: Optional[int]) -> int:
+    payload = copy.deepcopy(workout)
+    _strip_ids(payload)
+    if workout_id:
+        try:
+            client.update_workout(workout_id, payload)
+            return int(workout_id)
+        except Exception as e:  # gone from Garmin Connect meanwhile
+            logger.info(f"Update of combined workout {workout_id} failed ({e}), creating it again")
+    resp = client.upload_workout(payload) or {}
+    new_id = int(resp["workoutId"])
+    _save_combo_id(db, split, new_id)
+    return new_id
+
+
 def push_session(
     db: Session,
     client,
@@ -660,18 +748,25 @@ def push_session(
         return {"status": "SKIPPED", "date": target_date.isoformat(), "split": split, "message": "No history for this split yet."}
 
     templates = find_templates(client.get_workouts(0, 100) or [])
-    tpl = templates.get(split)
-    if not tpl:
-        return {"status": "FAILED", "date": target_date.isoformat(), "split": split, "message": f"No Garmin workout found for '{split}'."}
+    parts = parts_of(split)
+    if len(parts) > 1:  # chest + back...: one workout with both routines
+        routine = _combo_routine(db, client, templates, split, parts)
+        if routine.get("error"):
+            return {"status": "FAILED", "date": target_date.isoformat(), "split": split, "message": routine["error"]}
+        workout, workout_id, backup = routine["workout"], routine["workout_id"], routine["backup"]
+    else:
+        tpl = templates.get(split)
+        if not tpl:
+            return {"status": "FAILED", "date": target_date.isoformat(), "split": split, "message": f"No Garmin workout found for '{split}'."}
 
-    workout_id = int(tpl["workoutId"])
-    workout = client.get_workout_by_id(workout_id)
-    # Exercises taken out on earlier days (tired / injured / edited) must come back: start again from
-    # the routine as it was before those pushes, not from the trimmed copy left in Garmin.
-    original = _routine_before_removals(db, workout_id)
-    if original is not None:
-        workout = original
-    backup = copy.deepcopy(workout)
+        workout_id = int(tpl["workoutId"])
+        workout = client.get_workout_by_id(workout_id)
+        # Exercises taken out on earlier days (tired / injured / edited) must come back: start again from
+        # the routine as it was before those pushes, not from the trimmed copy left in Garmin.
+        original = _routine_before_removals(db, workout_id)
+        if original is not None:
+            workout = original
+        backup = copy.deepcopy(workout)
     converted = to_pounds(workout)
     load = session_plan.get("load_context") or {}
     desc = f"Auto plan for {target_date.isoformat()}"
@@ -707,7 +802,7 @@ def push_session(
     log = GarminWorkoutPush(
         target_date=target_date,
         split=split,
-        garmin_workout_id=workout_id,
+        garmin_workout_id=workout_id or 0,
         workout_name=workout.get("workoutName"),
         changes_json=json.dumps(summary, ensure_ascii=False),
         backup_json=json.dumps(backup, ensure_ascii=False),
@@ -737,7 +832,12 @@ def push_session(
         return {"status": "DRY_RUN", **result}
 
     try:
-        client.update_workout(workout_id, workout)
+        if len(parts) > 1:
+            workout_id = _send_combo(db, client, split, workout, workout_id)
+            log.garmin_workout_id = workout_id
+            result["workout_id"] = workout_id
+        else:
+            client.update_workout(workout_id, workout)
 
         # One auto-scheduled workout per day: drop the ones this app put there before for another workout.
         previous = (
@@ -772,7 +872,9 @@ def push_session(
 
     db.add(log)
     db.commit()
-    save_rules(db, split, chosen, final_working)
+    owner = {e["exercise_key"]: e.get("part") or parts[0] for e in session_plan["exercises"] if e.get("exercise_key")}
+    for part in parts or [split]:  # warm-ups the user chose are remembered under the split each exercise belongs to
+        save_rules(db, part, {k: v for k, v in chosen.items() if owner.get(k, parts[0] if parts else split) == part}, final_working)
     return {"status": "SUCCESS", "message": log.message, "push_id": log.id, **result}
 
 

@@ -29,7 +29,14 @@ def get_excludes(db: Session) -> Dict[str, List[str]]:
 
 
 def excluded_for(db: Session, split: str) -> List[str]:
-    return get_excludes(db).get(split, [])
+    """Exercises dropped for good from this day; a combined day (chest+back) leaves out those of each part."""
+    from .naming import parts_of
+
+    data = get_excludes(db)
+    out: List[str] = []
+    for p in parts_of(split) or [split]:
+        out += [k for k in data.get(p, []) if k not in out]
+    return out
 
 
 def set_excludes(db: Session, split: str, exercise_keys: List[str]) -> Dict[str, List[str]]:

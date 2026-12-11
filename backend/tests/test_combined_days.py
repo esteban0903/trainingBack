@@ -1,0 +1,164 @@
+"""Combined days (chest + back in one session), per-date overrides, assisted exercises."""
+
+import json
+from datetime import date, datetime, timedelta
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from backend.database.models import Activity, Base
+
+
+def _db():
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    return sessionmaker(bind=engine)()
+
+
+def test_names_and_keys():
+    from backend.workouts.naming import classify_split_from_name, combo_key, meta_for, parts_of
+
+    assert classify_split_from_name("Pecho + triceps") == "chest"
+    assert classify_split_from_name("Espalda") == "back"
+    assert classify_split_from_name("Pecho + Espalda") == "chest+back"
+    assert classify_split_from_name("espalda y pecho") == "chest+back"
+    assert classify_split_from_name("Full tren superior") == "upper"
+    assert combo_key(["back", "chest"]) == "chest+back"  # always the usual order
+    assert len(parts_of(combo_key(["chest", "back", "legs"]))) == 2  # two at most
+    assert parts_of("chest+back") == ["chest", "back"] and parts_of(None) == []
+    assert meta_for("chest+back")["label"].count("+") >= 1 and meta_for("nope") is None
+
+
+def test_override_saved_per_date_and_validated():
+    from backend.analytics.plan import get_day_overrides, normalize_split, set_day_override
+
+    db = _db()
+    set_day_override(db, date.today(), ["back", "chest"])
+    assert get_day_overrides(db)[date.today().isoformat()] == ["chest", "back"]
+    set_day_override(db, date.today(), [])  # rest
+    assert get_day_overrides(db)[date.today().isoformat()] == []
+    set_day_override(db, date.today(), None)  # the usual week again
+    assert get_day_overrides(db) == {}
+    for bad in (["abs"], ["chest", "back", "legs"]):
+        try:
+            set_day_override(db, date.today(), bad)
+            raise AssertionError("should have been refused")
+        except ValueError:
+            pass
+    assert normalize_split("back+chest") == "chest+back" and normalize_split("chest") == "chest"
+    assert normalize_split("abs") is None and normalize_split(None) is None
+
+
+def test_week_and_done_for_each_part():
+    from backend.analytics.plan import get_today_plan, set_day_override, set_schedule
+
+    db = _db()
+    monday = date(2026, 12, 7)
+    set_schedule(db, ["legs", None, "chest", None, "glutes", "back", None])
+    set_day_override(db, monday + timedelta(days=2), ["chest", "back"])  # Wednesday: chest + back
+    set_day_override(db, monday + timedelta(days=4), [])  # Friday: rest
+    db.commit()
+    plan = get_today_plan(db, monday + timedelta(days=2))
+    week = {d["date"]: d for d in plan["week"]}
+    wed, fri = week[(monday + timedelta(days=2)).isoformat()], week[(monday + timedelta(days=4)).isoformat()]
+    assert wed["gym"]["split"] == "chest+back" and wed["override"] == ["chest", "back"]
+    assert fri["gym"] is None and fri["override"] == []
+    assert plan["suggested_split"] == "chest+back"
+
+    # a Wednesday done as chest+back counts for both
+    db.add(Activity(garmin_activity_id=1, activity_name="Pecho + Espalda", original_name="Pecho + Espalda",
+                    activity_type="STRENGTH_TRAINING", workout_split="chest+back",
+                    start_time_local=datetime(2026, 12, 9, 7, 0), duration_seconds=3600))
+    db.commit()
+    plan = get_today_plan(db, monday + timedelta(days=3))
+    done = {s["key"] for s in plan["splits"] if s["done_this_week"]}
+    assert {"chest", "back"} <= done
+
+
+def test_combined_workout_goes_to_the_watch_as_one_workout():
+    import backend.garmin.workout_push as wp
+    from backend.database.models import GarminWorkoutPush
+
+    db = _db()
+
+    def step(order, name, w):
+        return {"type": "ExecutableStepDTO", "stepOrder": order, "stepId": 900 + order, "stepType": {"stepTypeKey": "interval"},
+                "endCondition": {"conditionTypeKey": "reps"}, "endConditionValue": 10.0, "category": name,
+                "exerciseName": name, "weightValue": w, "weightUnit": {"unitKey": "pound"}, "description": None}
+
+    def rest(order):
+        return {"type": "ExecutableStepDTO", "stepOrder": order, "stepType": {"stepTypeKey": "rest"},
+                "endCondition": {"conditionTypeKey": "time"}, "endConditionValue": 90.0}
+
+    def routine(wid, name, ex):
+        return {"workoutId": wid, "workoutName": name, "ownerId": 5, "workoutSegments": [{"workoutSteps": [
+            {"type": "RepeatGroupDTO", "stepOrder": 1, "numberOfIterations": 3, "workoutSteps": [step(2, ex, 100.0), rest(3)]}]}]}
+
+    class G:
+        def __init__(self):
+            self.uploaded, self.updated, self.scheduled = [], [], []
+            self.src = {1: routine(1, "Pecho + triceps", "BENCH_PRESS"), 2: routine(2, "Espalda", "ROW")}
+
+        def get_workouts(self, a, b):
+            return [{"workoutId": i, "workoutName": w["workoutName"], "updatedDate": "2026-12-01T00:00:00.0",
+                     "sportType": {"sportTypeKey": "strength_training"}} for i, w in self.src.items()]
+
+        def get_workout_by_id(self, wid):
+            return json.loads(json.dumps(self.src[wid]))
+
+        def upload_workout(self, w):
+            self.uploaded.append(w)
+            self.src[99] = {**json.loads(json.dumps(w)), "workoutId": 99}
+            return {"workoutId": 99}
+
+        def update_workout(self, wid, w):
+            self.updated.append((wid, w))
+
+        def schedule_workout(self, wid, day):
+            self.scheduled.append((wid, day))
+            return {"workoutScheduleId": 5}
+
+        def get_scheduled_workouts(self, *a, **k):
+            return {}
+
+    def ex(key, w):
+        return {"exercise_key": key, "name": key, "skipped_last_time": False, "part": "chest" if key == "BENCH_PRESS" else "back",
+                "last": {"weight": w, "reps_at_top": [10] * 3},
+                "suggestion": {"action": "HOLD", "suggested_weight": w, "suggested_sets": 3, "suggested_reps": "10"}}
+
+    plan = {"week": [], "selected_split": "chest+back",
+            "plan": {"exercises": [ex("BENCH_PRESS", 135.0), ex("ROW", 120.0)], "load_context": {}}}
+    g = G()
+    orig = wp.get_today_plan
+    try:
+        wp.get_today_plan = lambda db, d, split=None: plan
+        r = wp.push_session(db, g, date(2026, 12, 9), "chest+back")
+        assert r["status"] == "SUCCESS", r
+        assert len(g.uploaded) == 1 and r["workout_id"] == 99
+        sent = g.uploaded[0]
+        assert "workoutId" not in sent and sent["workoutName"] == "Pecho + triceps + Espalda"
+        steps = [s["exerciseName"] for grp in sent["workoutSegments"][0]["workoutSteps"] for s in grp["workoutSteps"] if s.get("exerciseName")]
+        assert steps == ["BENCH_PRESS", "ROW"]
+        weights = [s.get("weightValue") for grp in sent["workoutSegments"][0]["workoutSteps"] for s in grp["workoutSteps"] if s.get("exerciseName")]
+        assert weights == [135.0, 120.0]
+        assert g.src[1]["workoutSegments"][0]["workoutSteps"][0]["workoutSteps"][0]["weightValue"] == 100.0  # originals untouched
+        assert g.scheduled == [(99, "2026-12-09")]
+        # the next time it is the same combined workout, updated in place
+        r2 = wp.push_session(db, g, date(2026, 12, 16), "chest+back")
+        assert r2["status"] == "SUCCESS" and len(g.uploaded) == 1 and g.updated and g.updated[-1][0] == 99
+    finally:
+        wp.get_today_plan = orig
+    assert db.query(GarminWorkoutPush).count() == 2
+
+
+def test_assisted_exercise_is_remembered_and_shown_on_the_watch():
+    from backend.garmin.workout_push import _note
+    from backend.workouts.assist import get_assist, set_assist
+
+    db = _db()
+    assert set_assist(db, "body_weight_dip", 60) == {"BODY_WEIGHT_DIP": 60.0}
+    assert get_assist(db)["BODY_WEIGHT_DIP"] == 60.0
+    ex = {"assist_lb": 60.0, "last": {"weight": 0.0, "reps_at_top": [8, 8, 8]},
+          "suggestion": {"action": "INCREASE_REPS", "suggested_weight": 0.0, "suggested_sets": 3, "suggested_reps": "9"}}
+    assert "Asistido 60" in _note(ex)
+    assert set_assist(db, "BODY_WEIGHT_DIP", 0) == {}
