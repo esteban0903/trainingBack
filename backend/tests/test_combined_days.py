@@ -162,3 +162,32 @@ def test_assisted_exercise_is_remembered_and_shown_on_the_watch():
           "suggestion": {"action": "INCREASE_REPS", "suggested_weight": 0.0, "suggested_sets": 3, "suggested_reps": "9"}}
     assert "Asistido 60" in _note(ex)
     assert set_assist(db, "BODY_WEIGHT_DIP", 0) == {}
+
+
+def test_auto_mode_places_pending_sessions_around_runs_and_overrides():
+    from backend.analytics.plan import get_today_plan, set_auto, set_day_override, set_schedule
+    from backend.database.models import PlannedRun
+    from backend.workouts.naming import parts_of
+
+    db = _db()
+    set_schedule(db, ["legs", None, "chest", None, "glutes", "back", None])
+    set_auto(db, True)
+    db.add(Activity(garmin_activity_id=1, activity_name="Pierna", original_name="Pierna", activity_type="STRENGTH_TRAINING",
+                    workout_split="legs", start_time_local=datetime(2026, 12, 7, 7, 0), duration_seconds=3600))
+    db.add(PlannedRun(run_date=date(2026, 12, 10), kind="long", title="Long run"))  # Thursday
+    db.commit()
+    wed = date(2026, 12, 9)
+    plan = get_today_plan(db, wed)
+    assert plan["mode"] == "auto"
+    placed = {d["date"]: d["gym"]["split"] for d in plan["week"] if d["gym"] and d["gym"]["status"] == "suggested"}
+    covered = {p for v in placed.values() for p in parts_of(v)}
+    assert covered == {"chest", "back", "glutes"} and plan["unscheduled"] == []
+    glute_day = next(d for d, v in placed.items() if "glutes" in parts_of(v))
+    assert glute_day not in ("2026-12-08", "2026-12-11")  # not the day after legs, not the day after the long run
+    # what the user picked for a date is respected and the rest goes around it
+    set_day_override(db, wed, ["chest", "back"])
+    db.commit()
+    plan = get_today_plan(db, wed)
+    assert plan["suggested_split"] == "chest+back"
+    placed = {d["date"]: d["gym"]["split"] for d in plan["week"] if d["gym"] and d["gym"]["status"] == "suggested"}
+    assert sum("chest" in parts_of(v) for v in placed.values()) == 1 and sum("glutes" in parts_of(v) for v in placed.values()) == 1

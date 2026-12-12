@@ -430,6 +430,7 @@ def plan_week(
     trained_today: bool,
     cycle_for: Optional[Callable[[date], Optional[str]]] = None,
     gym_weekdays: Optional[Tuple[int, ...]] = None,
+    fixed: Optional[Dict[date, Optional[str]]] = None,
 ) -> Dict[str, Any]:
     """
     Suggests on which remaining weekday each pending split goes, keeping
@@ -444,14 +445,21 @@ def plan_week(
     sunday = monday + timedelta(days=6)
     runs = get_runs(db, monday - timedelta(days=1), sunday + timedelta(days=2), today)
 
-    pending = [k for k in rotation if k not in done_this_week]
     busy_days = set(done_this_week.values())
     first = today + timedelta(days=1) if trained_today else today
+    # days the user decided himself (a split, two combined, or None = rest): the planner works around them
+    fixed = {d: k for d, k in (fixed or {}).items() if d >= first and d not in busy_days}
+    fixed_parts = {p for k in fixed.values() for p in parts_of(k)}
+    pending = [k for k in rotation if k not in done_this_week and k not in fixed_parts]
     free_days = [
         monday + timedelta(days=i)
         for i in (gym_weekdays or GYM_WEEKDAYS)
         if monday + timedelta(days=i) >= first and monday + timedelta(days=i) not in busy_days
+        and monday + timedelta(days=i) not in fixed
     ]
+    lower_days = {dd for s, dd in done_this_week.items() if s in LOWER_BODY_SPLITS}
+    lower_days |= {d for d, k in fixed.items() if any(p in LOWER_BODY_SPLITS for p in parts_of(k))}
+    gym_days = set(busy_days) | set(d for d, k in fixed.items() if k)
 
     best: Optional[tuple] = None
     if cycle_for is not None:
@@ -462,15 +470,30 @@ def plan_week(
     for days in combinations(free_days, k):
         for splits in permutations(pending, k):
             fatigue = sum(load_score(runs, d, s)["score"] for d, s in zip(days, splits))
+            # legs/glutes the day after another lower-body day: no rest for the legs
+            lowers = lower_days | {d for d, s in zip(days, splits) if s in LOWER_BODY_SPLITS}
+            fatigue += sum(1 for d, s in zip(days, splits) if s in LOWER_BODY_SPLITS and (d - timedelta(days=1)) in lowers)
+            used = gym_days | set(days)
+            back_to_back = sum(1 for d in days if (d - timedelta(days=1)) in used) + sum(1 for d in days if (d + timedelta(days=1)) in gym_days)
             inversions = sum(1 for i in range(k) for j in range(i + 1, k) if order[splits[i]] > order[splits[j]])
             lateness = sum((d - first).days for d in days)
-            cost = (fatigue, inversions, lateness)
+            cost = (fatigue, back_to_back, inversions, lateness)
             if best is None or cost < best[0]:
                 best = (cost, list(zip(days, splits)))
     assigned: Dict[date, str] = dict(best[1]) if best else {}
     if cycle_for is not None:
         assigned = {d: s for d, s in free_days_cycle.items() if s}
         pending = [k for k in rotation if k not in done_this_week]
+    else:
+        assigned.update({d: k for d, k in fixed.items() if k})
+        # more pending sessions than free days: upper-body ones share a day (chest + back...)
+        for s in [p for p in pending if p not in assigned.values()]:
+            if s in LOWER_BODY_SPLITS:
+                continue
+            spots = [d for d, v in assigned.items() if d not in fixed and len(parts_of(v)) == 1 and v not in LOWER_BODY_SPLITS]
+            if spots:
+                d = min(spots, key=lambda x: (load_score(runs, x, s)["score"], x))
+                assigned[d] = combo_key([assigned[d], s])
 
     days_out = []
     for i in range(7):
@@ -498,7 +521,7 @@ def plan_week(
     return {
         "days": days_out,
         "assigned": {d.isoformat(): s for d, s in assigned.items()},
-        "unscheduled": [s for s in pending if s not in assigned.values()],
+        "unscheduled": [s for s in pending if not any(s in parts_of(v) for v in assigned.values())],
     }
 
 

@@ -39,7 +39,7 @@ from ..analytics.manual import (
     store_photo,
     to_full_dict as manual_to_dict,
 )
-from ..analytics.plan import WEEKDAY_NAMES, get_rotation, get_schedule, get_today_plan, set_day_override, set_rotation, set_schedule
+from ..analytics.plan import WEEKDAY_NAMES, get_auto, get_rotation, get_schedule, get_today_plan, set_auto, set_day_override, set_rotation, set_schedule
 from ..analytics.run_plan import RUN_KINDS, planned_run_dict, planned_runs_payload, replace_planned_runs
 from ..running.sessions import (
     delete_session,
@@ -1196,6 +1196,23 @@ def put_exercise_assist(payload: AssistPayload, db: Session = Depends(get_db)):
     from ..workouts.assist import set_assist
 
     return {"assisted": set_assist(db, payload.exercise_key, payload.lb)}
+
+
+class AutoPlanPayload(BaseModel):
+    auto: bool
+
+
+@router.get("/settings/auto-plan")
+def get_auto_plan(db: Session = Depends(get_db)):
+    return {"auto": get_auto(db)}
+
+
+@router.put("/settings/auto-plan")
+def put_auto_plan(payload: AutoPlanPayload, db: Session = Depends(get_db)):
+    """Auto: the app places the sessions of the week day by day (runs, fatigue, what is already done)."""
+    set_auto(db, payload.auto)
+    db.commit()
+    return {"auto": payload.auto}
 
 
 @router.put("/plan/day")

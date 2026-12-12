@@ -198,6 +198,24 @@ def set_day_override(db: Session, day: date, splits: Optional[List[str]]) -> Dic
     return data
 
 
+AUTO_KEY = "gym_auto_plan"
+
+
+def get_auto(db: Session) -> bool:
+    """Auto mode: the app decides each week what goes on which day (runs, fatigue, what is done)."""
+    row = db.get(AppMeta, AUTO_KEY)
+    return bool(row and row.value == "1")
+
+
+def set_auto(db: Session, on: bool) -> bool:
+    row = db.get(AppMeta, AUTO_KEY)
+    if row is None:
+        db.add(AppMeta(key=AUTO_KEY, value="1" if on else "0"))
+    else:
+        row.value = "1" if on else "0"
+    return on
+
+
 def normalize_split(split: Optional[str]) -> Optional[str]:
     """A valid split key ('chest') or combined day ('chest+back', either order); None if it is neither."""
     parts = parts_of(split)
@@ -265,18 +283,25 @@ def get_today_plan(db: Session, today: Optional[date] = None, split: Optional[st
     week_days = {monday + timedelta(days=i) for i in range(7)}
     extra_days = {date.fromisoformat(k).weekday() for k in overrides if date.fromisoformat(k) in week_days}
 
+    auto = get_auto(db)
     week = plan_week(
         db, today, rotation,
         {k: a.start_time_local.date() for k, a in done_this_week.items()},
         bool(done_today),
-        cycle_for=cycle_for,
-        gym_weekdays=tuple(range(7)) if schedule else (tuple(sorted(set(GYM_WEEKDAYS) | extra_days)) if extra_days else None),
+        cycle_for=None if auto else cycle_for,
+        gym_weekdays=(tuple(sorted(set(GYM_WEEKDAYS) | extra_days)) if auto
+                      else tuple(range(7)) if schedule else (tuple(sorted(set(GYM_WEEKDAYS) | extra_days)) if extra_days else None)),
+        fixed={date.fromisoformat(k): combo_key(v) for k, v in overrides.items()} if auto else None,
     )
     for d in week["days"]:
         d["override"] = overrides.get(d["date"])  # what was picked for this date (None = the usual week)
         d["default"] = schedule[date.fromisoformat(d["date"]).weekday()] if schedule else None
     runs = get_runs(db, today - timedelta(days=1), today + timedelta(days=2), today)
-    suggested = cycle_for(today)  # already trained today -> the next one in the rotation
+    if auto:  # the planner's pick for today (after training today: the next day's)
+        assigned = week["assigned"]
+        suggested = assigned.get(today.isoformat()) or (assigned.get((today + timedelta(days=1)).isoformat()) if done_today else None)
+    else:
+        suggested = cycle_for(today)  # already trained today -> the next one in the rotation
 
     splits_out = []
     for k in rotation:
@@ -314,9 +339,9 @@ def get_today_plan(db: Session, today: Optional[date] = None, split: Optional[st
             {"id": a.id, "name": a.activity_name, "split": a.workout_split} for a in done_today
         ],
         "selected_split": chosen,
-        "mode": "schedule" if schedule else "rotation",
+        "mode": "auto" if auto else "schedule" if schedule else "rotation",
         "schedule": schedule,
-        "rest_day": (bool(schedule) or today.isoformat() in overrides) and suggested is None,
+        "rest_day": (auto or bool(schedule) or today.isoformat() in overrides) and suggested is None,
         "overrides": {k: v for k, v in overrides.items() if date.fromisoformat(k) in week_days},
         "plan": plan,
         "week": week["days"],
