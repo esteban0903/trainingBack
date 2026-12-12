@@ -191,3 +191,28 @@ def test_auto_mode_places_pending_sessions_around_runs_and_overrides():
     assert plan["suggested_split"] == "chest+back"
     placed = {d["date"]: d["gym"]["split"] for d in plan["week"] if d["gym"] and d["gym"]["status"] == "suggested"}
     assert sum("chest" in parts_of(v) for v in placed.values()) == 1 and sum("glutes" in parts_of(v) for v in placed.values()) == 1
+
+
+def test_auto_mode_puts_the_session_skipped_last_week_first():
+    from backend.analytics.plan import get_today_plan, set_auto, set_schedule
+
+    db = _db()
+    set_schedule(db, ["legs", None, "chest", None, "glutes", "back", None])
+    set_auto(db, True)
+    # last week: glutes, chest, back (no legs); the week before: legs
+    rows = [("legs", date(2026, 11, 23)), ("glutes", date(2026, 11, 30)), ("chest", date(2026, 12, 2)), ("back", date(2026, 12, 3))]
+    for i, (split, d) in enumerate(rows):
+        db.add(Activity(garmin_activity_id=10 + i, activity_name=split, original_name=split, activity_type="STRENGTH_TRAINING",
+                        workout_split=split, start_time_local=datetime(d.year, d.month, d.day, 7, 0), duration_seconds=3600))
+    db.commit()
+    plan = get_today_plan(db, date(2026, 12, 7))  # Monday, nothing trained yet this week
+    assert plan["suggested_split"] == "legs"  # the one left longest untrained (not the usual first-of-rotation by chance)
+    rows2 = [("glutes", date(2026, 11, 23)), ("legs", date(2026, 11, 30))]
+    db2 = _db()
+    set_schedule(db2, ["legs", None, "chest", None, "glutes", "back", None])
+    set_auto(db2, True)
+    for i, (split, d) in enumerate(rows2 + [("chest", date(2026, 12, 2)), ("back", date(2026, 12, 3))]):
+        db2.add(Activity(garmin_activity_id=20 + i, activity_name=split, original_name=split, activity_type="STRENGTH_TRAINING",
+                         workout_split=split, start_time_local=datetime(d.year, d.month, d.day, 7, 0), duration_seconds=3600))
+    db2.commit()
+    assert get_today_plan(db2, date(2026, 12, 7))["suggested_split"] == "glutes"  # legs went last week, glutes did not

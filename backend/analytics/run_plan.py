@@ -431,6 +431,7 @@ def plan_week(
     cycle_for: Optional[Callable[[date], Optional[str]]] = None,
     gym_weekdays: Optional[Tuple[int, ...]] = None,
     fixed: Optional[Dict[date, Optional[str]]] = None,
+    last_trained: Optional[Dict[str, date]] = None,
 ) -> Dict[str, Any]:
     """
     Suggests on which remaining weekday each pending split goes, keeping
@@ -466,7 +467,11 @@ def plan_week(
         free_days_cycle = {d: cycle_for(d) for d in free_days}
         free_days, pending = [], []
     k = min(len(pending), len(free_days))
-    order = {s: i for i, s in enumerate(rotation)}
+    if last_trained is not None:  # auto: the session left longest untrained goes first (a skipped one carries over)
+        ranked = sorted(rotation, key=lambda s: (last_trained.get(s) or date.min, rotation.index(s)))
+        order = {s: i for i, s in enumerate(ranked)}
+    else:
+        order = {s: i for i, s in enumerate(rotation)}
     for days in combinations(free_days, k):
         for splits in permutations(pending, k):
             fatigue = sum(load_score(runs, d, s)["score"] for d, s in zip(days, splits))
@@ -485,6 +490,8 @@ def plan_week(
         assigned = {d: s for d, s in free_days_cycle.items() if s}
         pending = [k for k in rotation if k not in done_this_week]
     else:
+        # too tired for a leg/glute session that day (very tired): rest instead, it carries over to next week
+        assigned = {d: s for d, s in assigned.items() if not (s in LOWER_BODY_SPLITS and load_score(runs, d, s)["score"] >= 4)}
         assigned.update({d: k for d, k in fixed.items() if k})
         # more pending sessions than free days: upper-body ones share a day (chest + back...)
         for s in [p for p in pending if p not in assigned.values()]:
