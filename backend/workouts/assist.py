@@ -7,13 +7,23 @@ exercise key, shown on the plan and on the watch note: {exercise_key: lb of assi
 """
 
 import json
-from typing import Dict
+from typing import Any, Dict
 
 from sqlalchemy.orm import Session
 
 from ..database.models import AppMeta
 
 ASSIST_KEY = "assisted_exercises"
+
+
+def as_bodyweight(summary: Dict[str, Any]) -> Dict[str, Any]:
+    """A session of an assisted exercise as the engine must see it: the weight is the assistance, not
+    load, so progress is by reps only (a reps-only plan, like any bodyweight exercise)."""
+    out = dict(summary)
+    out["weight"] = 0.0
+    out["volume"] = 0.0
+    out["sets"] = [{**s, "weight": 0.0} for s in summary.get("sets") or []]
+    return out
 
 
 def get_assist(db: Session) -> Dict[str, float]:

@@ -637,11 +637,18 @@ def _build_single_plan(db: Session, split: str, today: date, monday: date, runs:
         rows = recent_window(long_rows, start_of_today)
         if not rows:
             continue
-        summaries = with_reps([_session_summary(s, when) for s, when in rows])
+        if ex.name.upper() in assisted:  # the stored weight is the assistance: progress by reps
+            from ..workouts.assist import as_bodyweight
+
+            summaries = with_reps([as_bodyweight(_session_summary(s, when)) for s, when in rows])
+        else:
+            summaries = with_reps([_session_summary(s, when) for s, when in rows])
         for summ in summaries:
             summ["fatigue"] = "injury" if _hurt_then(ex, summ["date"]) else past_fatigue(summ["date"])
         last = summaries[0]
         long_hist = [_session_summary(s, when) for s, when in long_rows]
+        if ex.name.upper() in assisted:
+            long_hist = [as_bodyweight(h) for h in long_hist]
         suggestion = build_suggestion(summaries, weight_increment(ex.name), today=today, long_history=long_hist,
                                       min_w=min_weight(ex.name))
         suggestion = apply_running_context(suggestion, load, last["weight"], last["reps_at_top"], ex.name)
