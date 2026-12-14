@@ -26,6 +26,7 @@ from ..database.models import Activity, AppMeta, Exercise, Injury, StrengthExerc
 from ..injuries.protocol import PHASES, active_injuries, adjust_for_injuries, exercise_effect, running_advice
 from ..injuries.zones import movement_patterns, zone_impact, zone_label
 from ..recommendations.engine import _session_summary, build_set_plan, build_suggestion, recent_window, long_history_sessions, with_reps
+from ..workouts.combine import MAX_SETS, pick_main
 from ..workouts.increments import min_weight, weight_increment
 from ..workouts.naming import DEFAULT_ROTATION, GYM_SPLITS, MAX_PARTS, SPLIT_BY_KEY, combo_key, meta_for, parts_of
 from .run_plan import GYM_WEEKDAYS, LOWER_BODY_SPLITS, apply_running_context, get_runs, load_score, plan_week, run_volume_lookup
@@ -533,7 +534,20 @@ def _combined_plan(db: Session, split: str, parts: List[str], today: date, monda
     for l in loads:
         notes += [n for n in l.get("notes") or [] if n not in notes]
     load["notes"] = notes
-    exercises = [e for p in plans for e in p["exercises"]]
+    # one session, not two routines in a row: the main movements of each, fewer sets
+    exercises: List[Dict[str, Any]] = []
+    left_out: List[str] = []
+    for part, p in zip(parts, plans):
+        picked = pick_main(p["exercises"], part)
+        for e in picked:
+            sug = e["suggestion"]
+            if (sug.get("suggested_sets") or 0) > MAX_SETS:
+                sug["suggested_sets"] = MAX_SETS
+                sug["set_plan"] = build_set_plan(sug, e["last"])
+        exercises += picked
+    kept = {e["exercise_key"] for e in exercises}
+    for p in plans:
+        left_out += [e["exercise_key"] for e in p["exercises"] if e["exercise_key"] not in kept and e["exercise_key"] not in left_out]
     return {
         "split": split,
         "label": meta["label"],
@@ -543,6 +557,7 @@ def _combined_plan(db: Session, split: str, parts: List[str], today: date, monda
         "load_context": load,
         "rest_suggested": any(p.get("rest_suggested") for p in plans),
         "exercises": exercises,
+        "left_out": left_out,
     }
 
 

@@ -776,7 +776,8 @@ def push_session(
     # superset they shared would keep the partner from changing its number of sets
     from ..workouts.routine_rules import excluded_for
 
-    dropped = excluded_for(db, split)
+    # for good (his rules), plus what a combined day leaves out so it is one session and not two
+    dropped = excluded_for(db, split) + list(session_plan.get("left_out") or [])
     removed = apply_overrides(workout, {"remove": dropped}).get("removed", []) if dropped else []
     summary = apply_plan(workout, session_plan["exercises"], desc)
     # exercises the plan skips today (very tired / injury) are taken out of the watch workout

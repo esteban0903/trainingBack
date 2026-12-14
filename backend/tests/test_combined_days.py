@@ -271,3 +271,19 @@ def test_usual_running_weekdays_count_when_the_week_has_no_run_plan():
                         start_time_local=datetime(d.year, d.month, d.day, 6, 0), duration_seconds=1500))
     db.commit()
     assert run_days(db, date(2026, 12, 14), {}) == {date(2026, 12, 15), date(2026, 12, 17)}  # Tue and Thu, not a one-off Friday
+
+
+def test_combined_day_is_one_session_not_two_routines():
+    from backend.workouts.combine import pick_main
+
+    def ex(key, action="HOLD"):
+        return {"exercise_key": key, "suggestion": {"action": action}, "skipped_last_time": False}
+
+    chest = [ex(k) for k in ("BARBELL_BENCH_PRESS", "INCLINE_DUMBBELL_BENCH_PRESS", "BODY_WEIGHT_DIP", "PEC_DECK",
+                             "TRICEPS_PRESSDOWN", "DUMBBELL_LATERAL_RAISE", "KNEE_TO_CHEST")]
+    back = [ex(k) for k in ("REVERSE_GRIP_PULLDOWN", "V_GRIP_CABLE_ROW", "SINGLE_ARM_CABLE_ROW", "REVERSE_PEC_DECK",
+                            "BARBELL_BICEPS_CURL", "KNEE_TO_CHEST", "WEIGHTED_PULL_UP")]
+    assert [e["exercise_key"] for e in pick_main(chest, "chest")] == [
+        "BARBELL_BENCH_PRESS", "INCLINE_DUMBBELL_BENCH_PRESS", "PEC_DECK", "TRICEPS_PRESSDOWN"]
+    assert [e["exercise_key"] for e in pick_main(back, "back")] == [
+        "REVERSE_GRIP_PULLDOWN", "V_GRIP_CABLE_ROW", "REVERSE_PEC_DECK", "BARBELL_BICEPS_CURL"]
