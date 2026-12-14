@@ -293,6 +293,7 @@ def get_today_plan(db: Session, today: Optional[date] = None, split: Optional[st
                       else tuple(range(7)) if schedule else (tuple(sorted(set(GYM_WEEKDAYS) | extra_days)) if extra_days else None)),
         fixed={date.fromisoformat(k): combo_key(v) for k, v in overrides.items()} if auto else None,
         last_trained={k: a.start_time_local.date() for k, a in last_by_split.items()} if auto else None,
+        skip_run_days=auto,
     )
     for d in week["days"]:
         d["override"] = overrides.get(d["date"])  # what was picked for this date (None = the usual week)

@@ -422,6 +422,29 @@ def _load_part(split: str) -> str:
     return next((p for p in parts if p in LOWER_BODY_SPLITS), parts[0] if parts else split)
 
 
+def run_days(db: Session, monday: date, runs: Dict[date, Dict[str, Any]]) -> set:
+    """
+    The week's running days: those with a run done or planned. With nothing planned for the week yet, the
+    weekdays he usually runs (2 of the last 3 weeks) count too.
+    """
+    days = {d for d in runs if monday <= d <= monday + timedelta(days=6)}
+    planned = db.query(PlannedRun).filter(PlannedRun.run_date >= monday, PlannedRun.run_date <= monday + timedelta(days=6)).first()
+    if planned is None:
+        past = (
+            db.query(Activity)
+            .filter(Activity.activity_type == "RUNNING")
+            .filter(Activity.start_time_local >= datetime.combine(monday - timedelta(weeks=3), datetime.min.time()))
+            .filter(Activity.start_time_local < datetime.combine(monday, datetime.min.time()))
+            .all()
+        )
+        seen: Dict[int, set] = {}
+        for a in past:
+            d = a.start_time_local.date()
+            seen.setdefault(d.weekday(), set()).add(d)
+        days |= {monday + timedelta(days=w) for w, dates in seen.items() if len(dates) >= 2}
+    return days
+
+
 def plan_week(
     db: Session,
     today: date,
@@ -432,6 +455,7 @@ def plan_week(
     gym_weekdays: Optional[Tuple[int, ...]] = None,
     fixed: Optional[Dict[date, Optional[str]]] = None,
     last_trained: Optional[Dict[str, date]] = None,
+    skip_run_days: bool = False,
 ) -> Dict[str, Any]:
     """
     Suggests on which remaining weekday each pending split goes, keeping
@@ -461,6 +485,9 @@ def plan_week(
     lower_days = {dd for s, dd in done_this_week.items() if s in LOWER_BODY_SPLITS}
     lower_days |= {d for d, k in fixed.items() if any(p in LOWER_BODY_SPLITS for p in parts_of(k))}
     gym_days = set(busy_days) | set(d for d, k in fixed.items() if k)
+    if skip_run_days:  # his rule: a running day is only for running (he has no time for both)
+        running = run_days(db, monday, runs)
+        free_days = [d for d in free_days if d not in running]
 
     best: Optional[tuple] = None
     if cycle_for is not None:
@@ -478,11 +505,19 @@ def plan_week(
             # legs/glutes the day after another lower-body day: no rest for the legs
             lowers = lower_days | {d for d, s in zip(days, splits) if s in LOWER_BODY_SPLITS}
             fatigue += sum(1 for d, s in zip(days, splits) if s in LOWER_BODY_SPLITS and (d - timedelta(days=1)) in lowers)
+            # tired for real (a hard run already done yesterday) counts more than a run still to come
+            fatigue += sum(1 for d, s in zip(days, splits) if s in LOWER_BODY_SPLITS
+                           and (runs.get(d - timedelta(days=1)) or {}).get("source") == "done"
+                           and (runs.get(d - timedelta(days=1)) or {}).get("effort") == "hard")
             used = gym_days | set(days)
             back_to_back = sum(1 for d in days if (d - timedelta(days=1)) in used) + sum(1 for d in days if (d + timedelta(days=1)) in gym_days)
             inversions = sum(1 for i in range(k) for j in range(i + 1, k) if order[splits[i]] > order[splits[j]])
             lateness = sum((d - first).days for d in days)
-            cost = (fatigue, back_to_back, inversions, lateness)
+            # as many sessions as possible: upper-body ones can share a day, legs and glutes need their own
+            uppers_out = sum(1 for p in pending if p not in splits and p not in LOWER_BODY_SPLITS)
+            upper_spots = sum(1 for s in splits if s not in LOWER_BODY_SPLITS)
+            covered = k + min(uppers_out, upper_spots) if cycle_for is None else k
+            cost = (-covered, fatigue, back_to_back, inversions, lateness)
             if best is None or cost < best[0]:
                 best = (cost, list(zip(days, splits)))
     assigned: Dict[date, str] = dict(best[1]) if best else {}

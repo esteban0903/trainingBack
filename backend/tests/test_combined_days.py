@@ -241,3 +241,33 @@ def test_stopping_during_a_run_makes_it_harder():
     assert run({"count": 1, "seconds": 40})["effort"] == "moderate"
     hard = run({"count": 4, "seconds": 208})
     assert hard["effort"] == "hard" and "walk or stop 4 times" in hard["reasons"][0]
+
+
+def test_auto_mode_never_puts_gym_on_a_running_day():
+    from backend.analytics.plan import get_today_plan, set_auto, set_schedule
+    from backend.database.models import PlannedRun
+    from backend.workouts.naming import parts_of
+
+    db = _db()
+    set_schedule(db, ["legs", None, "chest", None, "glutes", "back", None])
+    set_auto(db, True)
+    for d in (date(2026, 12, 15), date(2026, 12, 17), date(2026, 12, 20)):
+        db.add(PlannedRun(run_date=d, kind="easy", title="Easy"))
+    db.commit()
+    plan = get_today_plan(db, date(2026, 12, 14))
+    placed = {d["date"]: d["gym"]["split"] for d in plan["week"] if d["gym"]}
+    assert not {"2026-12-15", "2026-12-17", "2026-12-20"} & set(placed)
+    # Monday, Wednesday, Friday for four sessions: legs and glutes get their own day, chest and back share one
+    assert set(placed) == {"2026-12-14", "2026-12-16", "2026-12-18"}
+    assert sorted(placed.values()) == ["chest+back", "glutes", "legs"] and plan["unscheduled"] == []
+
+
+def test_usual_running_weekdays_count_when_the_week_has_no_run_plan():
+    from backend.analytics.run_plan import run_days
+
+    db = _db()
+    for i, d in enumerate([date(2026, 12, 1), date(2026, 12, 8), date(2026, 12, 3), date(2026, 12, 10), date(2026, 12, 4)]):
+        db.add(Activity(garmin_activity_id=50 + i, activity_name="Carrera", original_name="Carrera", activity_type="RUNNING",
+                        start_time_local=datetime(d.year, d.month, d.day, 6, 0), duration_seconds=1500))
+    db.commit()
+    assert run_days(db, date(2026, 12, 14), {}) == {date(2026, 12, 15), date(2026, 12, 17)}  # Tue and Thu, not a one-off Friday
