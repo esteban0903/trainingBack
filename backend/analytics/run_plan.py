@@ -456,6 +456,7 @@ def plan_week(
     fixed: Optional[Dict[date, Optional[str]]] = None,
     last_trained: Optional[Dict[str, date]] = None,
     skip_run_days: bool = False,
+    extra_if_free: bool = False,
 ) -> Dict[str, Any]:
     """
     Suggests on which remaining weekday each pending split goes, keeping
@@ -536,6 +537,11 @@ def plan_week(
             if spots:
                 d = min(spots, key=lambda x: (load_score(runs, x, s)["score"], x))
                 assigned[d] = combo_key([assigned[d], s])
+        # a gym day left over (no run, no session): one upper reinforcement a week, after something is done
+        if extra_if_free and done_this_week and "extra" not in done_this_week:
+            spare = [d for d in free_days if d not in assigned]
+            if spare:
+                assigned[spare[0]] = "extra"
 
     days_out = []
     for i in range(7):

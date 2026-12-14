@@ -23,6 +23,7 @@ GYM_SPLITS: List[Dict[str, str]] = [
 OTHER_SPLITS: List[Dict[str, str]] = [
     {"key": "upper", "label": "Upper Body", "short": "Upper", "emoji": "⚡"},
     {"key": "recovery", "label": "Recovery Session", "short": "Recovery", "emoji": "🩹"},
+    {"key": "extra", "label": "Refuerzo", "short": "Refuerzo", "emoji": "➕"},
 ]
 
 SPLIT_BY_KEY: Dict[str, Dict[str, str]] = {s["key"]: s for s in GYM_SPLITS + OTHER_SPLITS}
@@ -54,6 +55,8 @@ def classify_split_from_name(name: Optional[str]) -> Optional[str]:
     n = _norm(name)
     if not n:
         return None
+    if "refuerzo" in n:  # the reinforcement session the app builds
+        return "extra"
     hits = [key for key, words in _SPLIT_KEYWORDS if any(w in n for w in words)]
     if not hits:
         return None
@@ -75,6 +78,9 @@ def parts_of(key: Optional[str]) -> List[str]:
 
 def combo_key(parts: Iterable[str]) -> Optional[str]:
     """Canonical key of one or two gym splits (usual order: chest, legs, back, glutes, shoulders)."""
+    parts = list(parts)
+    if "extra" in parts:
+        return "extra"
     wanted = {p for p in parts if p in DEFAULT_ROTATION}
     ordered = [k for k in DEFAULT_ROTATION if k in wanted][:MAX_PARTS]
     return COMBO_SEP.join(ordered) if ordered else None

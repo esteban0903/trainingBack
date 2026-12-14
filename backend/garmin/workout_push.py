@@ -629,7 +629,8 @@ def _routine_before_removals(db: Session, workout_id: int) -> Optional[Dict[str,
             changes = json.loads(r.changes_json or "{}")
         except ValueError:
             break
-        removed = (changes.get("auto_removed") or []) + ((changes.get("edits") or {}).get("removed") or [])
+        removed = ((changes.get("auto_removed") or []) + ((changes.get("edits") or {}).get("removed") or [])
+                   + (changes.get("coach_added") or []))
         if not removed or not r.backup_json:
             break
         base = r.backup_json
@@ -680,7 +681,8 @@ def _combo_routine(db: Session, client, templates: Dict[str, Dict[str, Any]], sp
     the first time, then updated) is the combined one, never the originals.
     """
     loaded, names = [], []
-    for p in parts:
+    empty = split == "extra"  # built from scratch: any routine only lends the workout's shape
+    for p in (["chest"] if empty else parts):
         tpl = templates.get(p)
         if not tpl:
             return {"error": f"No Garmin workout found for '{p}'."}
@@ -688,8 +690,10 @@ def _combo_routine(db: Session, client, templates: Dict[str, Dict[str, Any]], sp
         loaded.append(_routine_before_removals(db, wid) or client.get_workout_by_id(wid))
         names.append(tpl.get("workoutName") or p)
     base = copy.deepcopy(loaded[0])
-    base["workoutName"] = " + ".join(names)[:80]
+    base["workoutName"] = "Refuerzo" if empty else " + ".join(names)[:80]
     segment = (base.get("workoutSegments") or [{}])[0]
+    if empty:
+        segment["workoutSteps"] = []
     for other in loaded[1:]:
         segment["workoutSteps"] = list(segment.get("workoutSteps") or []) + copy.deepcopy(
             ((other.get("workoutSegments") or [{}])[0]).get("workoutSteps") or [])
@@ -749,7 +753,8 @@ def push_session(
 
     templates = find_templates(client.get_workouts(0, 100) or [])
     parts = parts_of(split)
-    if len(parts) > 1:  # chest + back...: one workout with both routines
+    built = len(parts) > 1 or split == "extra"  # its own Garmin workout, not one of his routines
+    if built:  # chest + back, or the refuerzo session
         routine = _combo_routine(db, client, templates, split, parts)
         if routine.get("error"):
             return {"status": "FAILED", "date": target_date.isoformat(), "split": split, "message": routine["error"]}
@@ -780,6 +785,15 @@ def push_session(
     dropped = excluded_for(db, split) + list(session_plan.get("left_out") or [])
     removed = apply_overrides(workout, {"remove": dropped}).get("removed", []) if dropped else []
     summary = apply_plan(workout, session_plan["exercises"], desc)
+    # what the coach added (refuerzo, rotation, what was left out) is not in the routine yet
+    to_add = [e for e in session_plan["exercises"] if e.get("added") and e["suggestion"].get("action") != "SKIP"]
+    if to_add:
+        items = []
+        for e in to_add:
+            sug = e["suggestion"]
+            items.append({"category": e.get("category"), "exercise": e["exercise_key"], "sets": sug.get("suggested_sets") or 3,
+                          "reps": _top_reps(sug.get("suggested_reps")) or 10, "weight": sug.get("suggested_weight") or 0})
+        summary["coach_added"] = apply_overrides(workout, {"add": items}).get("added", [])
     # exercises the plan skips today (very tired / injury) are taken out of the watch workout
     auto_skip = [e["exercise_key"] for e in session_plan["exercises"]
                  if e["suggestion"].get("action") == "SKIP" and e.get("exercise_key")]
@@ -833,7 +847,7 @@ def push_session(
         return {"status": "DRY_RUN", **result}
 
     try:
-        if len(parts) > 1:
+        if built:
             workout_id = _send_combo(db, client, split, workout, workout_id)
             log.garmin_workout_id = workout_id
             result["workout_id"] = workout_id

@@ -287,3 +287,51 @@ def test_combined_day_is_one_session_not_two_routines():
         "BARBELL_BENCH_PRESS", "INCLINE_DUMBBELL_BENCH_PRESS", "TRICEPS_PRESSDOWN"]
     assert [e["exercise_key"] for e in pick_main(back, "back")] == [
         "REVERSE_GRIP_PULLDOWN", "V_GRIP_CABLE_ROW", "BARBELL_BICEPS_CURL"]
+
+
+def test_coach_reinforces_recovers_what_was_left_out_and_rotates():
+    from backend.analytics.plan import get_today_plan
+    from backend.database.models import Exercise, ExerciseMetadata, ExerciseSet, StrengthExercise, StrengthWorkout
+    from backend.workouts import coach
+
+    db = _db()
+    groups = {"BARBELL_BENCH_PRESS": "Chest", "V_GRIP_CABLE_ROW": "Back", "BARBELL_BICEPS_CURL": "Biceps",
+              "DUMBBELL_HAMMER_CURL": "Biceps", "TRICEPS_PRESSDOWN": "Triceps", "MILITARY_PRESS": "Shoulders",
+              "PULL_UP": "Back"}
+    ids = {}
+    for key, g in groups.items():
+        ex = Exercise(name=key, display_name=key, default_category=key)
+        ex.metadata_info = ExerciseMetadata(muscle_group=g)
+        db.add(ex)
+        db.flush()
+        ids[key] = ex.id
+
+    def session(n, day, split, keys):
+        act = Activity(garmin_activity_id=n, activity_name=split, original_name=split, activity_type="STRENGTH_TRAINING",
+                       workout_split=split, start_time_local=datetime(day.year, day.month, day.day, 7), duration_seconds=3600)
+        act.strength = StrengthWorkout()
+        for order, key in enumerate(keys):
+            se = StrengthExercise(exercise_id=ids[key], order_in_workout=order)
+            se.sets = [ExerciseSet(set_order=i + 1, weight_kg=40, reps=10) for i in range(3)]
+            act.strength.exercises.append(se)
+        db.add(act)
+
+    for w in range(1, 4):  # three earlier weeks with everything
+        day = date(2026, 12, 14) - timedelta(weeks=w)
+        session(w * 10, day, "chest", ["BARBELL_BENCH_PRESS", "TRICEPS_PRESSDOWN", "MILITARY_PRESS"])
+        session(w * 10 + 1, day + timedelta(days=2), "back", ["V_GRIP_CABLE_ROW", "BARBELL_BICEPS_CURL", "DUMBBELL_HAMMER_CURL", "PULL_UP"])
+    session(1, date(2026, 12, 14), "chest+back", ["BARBELL_BENCH_PRESS", "V_GRIP_CABLE_ROW"])  # Monday, no arms
+    db.commit()
+    wed = date(2026, 12, 16)
+
+    picked = [se.exercise.name for se in coach.refuerzo(db, wed)]
+    assert "MILITARY_PRESS" in picked and "TRICEPS_PRESSDOWN" in picked and "PULL_UP" not in picked and len(picked) <= 6
+    assert picked.index("MILITARY_PRESS") < 3  # what has nothing this week goes first
+    left = {groups[se.exercise.name] for se in coach.missed(db, wed, ["BARBELL_BENCH_PRESS"])}
+    assert left == {"Biceps", "Triceps"}  # at most two
+    plan = get_today_plan(db, wed, "extra")["plan"]
+    assert plan["label"] == "Refuerzo" and plan["exercises"] and all(e["added"] for e in plan["exercises"])
+    # rotation: the same answer all block long, and it changes between blocks
+    a = coach.rotation(db, wed, ["BARBELL_BICEPS_CURL"])
+    b = coach.rotation(db, wed + timedelta(days=coach.ROTATE_DAYS), ["BARBELL_BICEPS_CURL"])
+    assert bool(a) != bool(b)

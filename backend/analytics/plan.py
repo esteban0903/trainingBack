@@ -26,6 +26,7 @@ from ..database.models import Activity, AppMeta, Exercise, Injury, StrengthExerc
 from ..injuries.protocol import PHASES, active_injuries, adjust_for_injuries, exercise_effect, running_advice
 from ..injuries.zones import movement_patterns, zone_impact, zone_label
 from ..recommendations.engine import _session_summary, build_set_plan, build_suggestion, recent_window, long_history_sessions, with_reps
+from ..workouts import coach
 from ..workouts.combine import MAX_SETS, pick_main
 from ..workouts.increments import min_weight, weight_increment
 from ..workouts.naming import DEFAULT_ROTATION, GYM_SPLITS, MAX_PARTS, SPLIT_BY_KEY, combo_key, meta_for, parts_of
@@ -184,7 +185,7 @@ def set_day_override(db: Session, day: date, splits: Optional[List[str]]) -> Dic
         data.pop(day.isoformat(), None)
     else:
         for k in splits:
-            if k not in DEFAULT_ROTATION:
+            if k not in DEFAULT_ROTATION and not (k == "extra" and len(splits) == 1):
                 raise ValueError(f"Unknown split: {k}")
         if len(set(splits)) > MAX_PARTS:
             raise ValueError(f"At most {MAX_PARTS} splits in one day")
@@ -295,6 +296,7 @@ def get_today_plan(db: Session, today: Optional[date] = None, split: Optional[st
         fixed={date.fromisoformat(k): combo_key(v) for k, v in overrides.items()} if auto else None,
         last_trained={k: a.start_time_local.date() for k, a in last_by_split.items()} if auto else None,
         skip_run_days=auto,
+        extra_if_free=auto,
     )
     for d in week["days"]:
         d["override"] = overrides.get(d["date"])  # what was picked for this date (None = the usual week)
@@ -518,9 +520,49 @@ def trim_for_fatigue(exercises: List[Dict[str, Any]], load: Dict[str, Any]) -> b
 
 def _build_split_plan(db: Session, split: str, today: date, monday: date, runs: Dict[date, Dict[str, Any]]) -> Dict[str, Any]:
     parts = parts_of(split)
-    if len(parts) > 1:
-        return _combined_plan(db, split, parts, today, monday, runs)
-    return _build_single_plan(db, split, today, monday, runs)
+    if split == "extra":
+        plan = _build_single_plan(db, split, today, monday, runs, picked=coach.refuerzo(db, today))
+        _mark_added(plan["exercises"], "")
+        return plan
+    plan = (_combined_plan(db, split, parts, today, monday, runs) if len(parts) > 1
+            else _build_single_plan(db, split, today, monday, runs))
+    _coach(db, plan, split, today, monday, runs)
+    return plan
+
+
+def _mark_added(exercises: List[Dict[str, Any]], tag: str) -> None:
+    """Exercises that are not in his Garmin routine: they are added to the watch workout."""
+    for e in exercises:
+        e["added"] = True
+        sug = e["suggestion"]
+        if (sug.get("suggested_sets") or 0) > MAX_SETS:  # something added is never more than 3 sets
+            sug["suggested_sets"] = MAX_SETS
+            sug["set_plan"] = build_set_plan(sug, e["last"])
+        if tag:
+            e["name"] = f"{e['name']} ({tag})"
+
+
+def _coach(db: Session, plan: Dict[str, Any], split: str, today: date, monday: date, runs: Dict[date, Dict[str, Any]]) -> None:
+    """On top of the routine: the 4-week accessory change, and arms/shoulders left out this week."""
+    if not plan["exercises"]:
+        return
+    swaps = coach.rotation(db, today, [e["exercise_key"] for e in plan["exercises"]])
+    if swaps:
+        new = _build_single_plan(db, split if split in SPLIT_BY_KEY else parts_of(split)[0], today, monday, runs,
+                                 picked=list(swaps.values()))["exercises"]
+        _mark_added(new, "rotation")
+        for old, ex in zip(swaps, new):
+            i = next(i for i, e in enumerate(plan["exercises"]) if e["exercise_key"] == old)
+            ex["part"] = plan["exercises"][i].get("part", ex["part"])
+            plan["exercises"][i] = ex
+            plan.setdefault("left_out", []).append(old)
+    extra = coach.missed(db, today, [e["exercise_key"] for e in plan["exercises"]])
+    if extra:
+        new = _build_single_plan(db, "extra", today, monday, runs, picked=extra)["exercises"]
+        _mark_added(new, "extra")
+        for e in new:
+            e["part"] = parts_of(split)[0]
+        plan["exercises"] = plan["exercises"] + new
 
 
 def _combined_plan(db: Session, split: str, parts: List[str], today: date, monday: date,
@@ -561,7 +603,8 @@ def _combined_plan(db: Session, split: str, parts: List[str], today: date, monda
     }
 
 
-def _build_single_plan(db: Session, split: str, today: date, monday: date, runs: Dict[date, Dict[str, Any]]) -> Dict[str, Any]:
+def _build_single_plan(db: Session, split: str, today: date, monday: date, runs: Dict[date, Dict[str, Any]],
+                       picked: Optional[List[StrengthExercise]] = None) -> Dict[str, Any]:
     meta = SPLIT_BY_KEY[split]
     from ..workouts.assist import get_assist
 
@@ -605,7 +648,9 @@ def _build_single_plan(db: Session, split: str, today: date, monday: date, runs:
         for i in injuries
     ]
 
-    if not sessions:
+    if picked is not None:
+        sessions = []
+    if not sessions and not picked:
         return {
             "split": split,
             "label": meta["label"],
@@ -615,9 +660,10 @@ def _build_single_plan(db: Session, split: str, today: date, monday: date, runs:
             "exercises": [],
         }
 
-    ref = sessions[0]
-    ref_date = ref.start_time_local.date()
-    ordered: List[StrengthExercise] = sorted(ref.strength.exercises, key=lambda e: e.order_in_workout) if ref.strength else []
+    ref = sessions[0] if sessions else None
+    ref_date = ref.start_time_local.date() if ref else None
+    ordered: List[StrengthExercise] = (list(picked) if picked is not None
+                                       else sorted(ref.strength.exercises, key=lambda e: e.order_in_workout) if ref.strength else [])
     seen = {se.exercise_id for se in ordered}
     skipped: List[StrengthExercise] = []
     for older in sessions[1:]:
@@ -676,6 +722,7 @@ def _build_single_plan(db: Session, split: str, today: date, monday: date, runs:
         exercises_out.append({
             "exercise_id": ex.id,
             "exercise_key": ex.name,
+            "category": ex.default_category,
             "name": ex.display_name,
             "muscle_group": ex.metadata_info.muscle_group if ex.metadata_info else "Other",
             "image_url": _image_for(db, ex),
@@ -689,12 +736,12 @@ def _build_single_plan(db: Session, split: str, today: date, monday: date, runs:
         })
 
     rest_suggested = trim_for_fatigue(exercises_out, load)
-    done_this_week = ref_date >= monday
+    done_this_week = bool(ref_date and ref_date >= monday)
     return {
         "split": split,
         "label": meta["label"],
         "emoji": meta["emoji"],
-        "reference_session": {
+        "reference_session": None if ref is None else {
             "activity_id": ref.id,
             "date": ref_date.isoformat(),
             "name": ref.activity_name,
