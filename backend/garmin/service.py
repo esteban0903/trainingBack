@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
 
+from ..running.effort import add_breaks, has_breaks
+
 from .inspect_account import get_tokenstore_path, init_garmin_client
 from .mock_provider import generate_mock_dataset
 from ..activities.parser import (
@@ -115,6 +117,9 @@ class GarminService:
                 if existing:
                     # Already stored: only fill Garmin's effort metrics if they were missing
                     fill_effort_metrics(existing, raw_act)
+                    if (not self.mock_mode and existing.activity_type == "RUNNING" and not has_breaks(existing)
+                            and existing.start_time_local >= datetime.utcnow() - timedelta(days=14)):
+                        add_breaks(existing, client)
                     continue
 
                 # 2. Parse summary
@@ -141,6 +146,8 @@ class GarminService:
 
                     running_obj = parse_running_activity(act_entity, raw_act, raw_splits)
                     db.add(running_obj)
+                    if not self.mock_mode:
+                        add_breaks(act_entity, client)
 
                 # 4. Handle Strength Training
                 elif act_entity.activity_type == "STRENGTH_TRAINING":

@@ -51,6 +51,46 @@ def _metrics(a: Activity) -> Dict[str, Any]:
         return {}
 
 
+BREAK_TYPES = ("RWD_WALK", "RWD_STAND")
+MIN_BREAK_S = 15          # shorter than this is a crossing or a watch blip, not having to stop
+HARD_BREAK_SHARE = 0.10   # walked/stood this much of the run -> hard
+HARD_BREAKS = (3, 0.07)   # ... or this many stops adding up to this share
+
+
+def breaks_from_typed_splits(typed: Optional[Dict[str, Any]]) -> Dict[str, int]:
+    """
+    Times he had to walk or stop in a run, from Garmin's run/walk/stand segments
+    (get_activity_typed_splits). Walking and standing back to back count as one stop.
+    """
+    stops: List[float] = []
+    current = 0.0
+    for seg in list((typed or {}).get("splits") or []) + [{"type": "RWD_RUN"}]:
+        kind = str(seg.get("type") or "")
+        if kind in BREAK_TYPES:
+            current += seg.get("duration") or 0.0
+        elif kind == "RWD_RUN":
+            if current >= MIN_BREAK_S:
+                stops.append(current)
+            current = 0.0
+    return {"count": len(stops), "seconds": int(round(sum(stops)))}
+
+
+def add_breaks(a: Activity, client) -> bool:
+    """Stores the run's stops with its Garmin metrics. False when Garmin could not be read."""
+    try:
+        typed = client.get_activity_typed_splits(a.garmin_activity_id)
+    except Exception:
+        return False
+    if not isinstance(typed, dict):
+        return False
+    a.metrics_json = json.dumps({**_metrics(a), "breaks": breaks_from_typed_splits(typed)})
+    return True
+
+
+def has_breaks(a: Activity) -> bool:
+    return "breaks" in _metrics(a)
+
+
 def _percentile(sorted_vals: List[float], v: float) -> float:
     if not sorted_vals:
         return 0.5
@@ -377,6 +417,19 @@ def analyze(a: Activity, hist: History, planned: Optional[Dict[str, Any]] = None
         effort = "easy"  # a plain run with nothing pointing to a hard effort is easy for this runner
     else:
         effort = "moderate"
+
+    # Having to walk or stop says more than heart rate or training effect (intervals plan their walks)
+    stops = m.get("breaks") or {}
+    seconds = stops.get("seconds") or 0
+    share = seconds / a.duration_seconds if a.duration_seconds else 0.0
+    if run_type != "intervals" and stops.get("count") and seconds >= 30:
+        if share >= HARD_BREAK_SHARE or (stops["count"] >= HARD_BREAKS[0] and share >= HARD_BREAKS[1]):
+            effort = "hard"
+        elif effort == "easy":
+            effort = "moderate"
+        times = "time" if stops["count"] == 1 else "times"
+        reasons.insert(0, f"You had to walk or stop {stops['count']} {times} ({seconds // 60}:{seconds % 60:02d} min, "
+                          f"{share:.0%} of the run).")
 
     verdict = {
         "easy": "Easy for you: you usually run like this, legs should be fine for the gym.",

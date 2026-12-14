@@ -216,3 +216,28 @@ def test_auto_mode_puts_the_session_skipped_last_week_first():
                          workout_split=split, start_time_local=datetime(d.year, d.month, d.day, 7, 0), duration_seconds=3600))
     db2.commit()
     assert get_today_plan(db2, date(2026, 12, 7))["suggested_split"] == "glutes"  # legs went last week, glutes did not
+
+
+def test_stopping_during_a_run_makes_it_harder():
+    from backend.running.effort import History, analyze, breaks_from_typed_splits
+    from backend.database.models import RunningActivity
+
+    typed = {"splits": [{"type": "RWD_STAND", "duration": 7}, {"type": "RWD_RUN", "duration": 600},
+                        {"type": "INTERVAL_ACTIVE", "duration": 900},
+                        {"type": "RWD_WALK", "duration": 50}, {"type": "RWD_STAND", "duration": 12},
+                        {"type": "RWD_RUN", "duration": 300}, {"type": "RWD_WALK", "duration": 70},
+                        {"type": "RWD_RUN", "duration": 100}, {"type": "RWD_WALK", "duration": 66}]}
+    assert breaks_from_typed_splits(typed) == {"count": 3, "seconds": 198}  # walk + stand together is one stop
+    assert breaks_from_typed_splits({}) == {"count": 0, "seconds": 0}
+
+    def run(breaks):
+        a = Activity(id=1, garmin_activity_id=1, activity_name="Carrera Suave", activity_type="RUNNING",
+                     start_time_local=datetime(2026, 12, 10, 6, 0), duration_seconds=1500, average_hr=140, max_hr=170,
+                     aerobic_te=2.4, metrics_json=json.dumps({"breaks": breaks}))
+        a.running = RunningActivity(distance_meters=3000, average_pace_sec_km=490)
+        return analyze(a, History([]))
+
+    assert run({"count": 0, "seconds": 0})["effort"] == "easy"
+    assert run({"count": 1, "seconds": 40})["effort"] == "moderate"
+    hard = run({"count": 4, "seconds": 208})
+    assert hard["effort"] == "hard" and "walk or stop 4 times" in hard["reasons"][0]
