@@ -2,20 +2,20 @@
 A combined day is one session, not two
 ======================================
 Chest + back is not both routines in a row (15 exercises): each muscle keeps its main
-movements, one per movement pattern, with at most 3 working sets. 8 exercises and about
-24 sets, a normal session. What is left out stays in the single-muscle routines.
+movements, one per movement pattern, with at most 3 working sets. 6 exercises and about
+18 sets: he does at most 6 (7 on some upper days). What is left out stays in the single-muscle routines.
 """
 
 from typing import Any, Dict, List
 
-EXERCISES_PER_PART = 4
+EXERCISES_PER_PART = 3
 MAX_SETS = 3
 
 # Movement patterns per split, most important first. Each slot takes the first exercise of the
 # routine (the user's main lifts come first) matching its words; words are tried in order.
 SLOTS = {
-    "chest": (("BENCH_PRESS", "CHEST_PRESS"), ("INCLINE",), ("PEC_DECK", "FLY", "FLYE", "CROSSOVER"), ("PRESSDOWN", "TRICEPS", "DIP")),
-    "back": (("PULLDOWN", "PULL_UP", "CHIN_UP"), ("ROW",), ("REVERSE_PEC", "REVERSE_FLY", "FACE_PULL"), ("CURL",)),
+    "chest": (("BENCH_PRESS", "CHEST_PRESS"), ("INCLINE",), ("PRESSDOWN", "TRICEPS", "DIP"), ("PEC_DECK", "FLY", "FLYE", "CROSSOVER")),
+    "back": (("PULLDOWN", "PULL_UP", "CHIN_UP"), ("ROW",), ("CURL",), ("REVERSE_PEC", "REVERSE_FLY", "FACE_PULL")),
     "shoulders": (("SHOULDER_PRESS", "OVERHEAD"), ("LATERAL_RAISE",), ("REVERSE", "FACE_PULL"), ("CURL", "TRICEPS", "PRESSDOWN")),
 }
 EXTRAS = ("KNEE_TO_CHEST", "CRUNCH", "PLANK", "SIT_UP", "LEG_RAISE")  # abs: not the point of a combined day
@@ -24,7 +24,7 @@ EXTRAS = ("KNEE_TO_CHEST", "CRUNCH", "PLANK", "SIT_UP", "LEG_RAISE")  # abs: not
 def _matches(key: str, slot: int, split: str) -> bool:
     if split == "chest" and slot == 0 and "INCLINE" in key:
         return False  # the incline press has its own slot
-    if split == "chest" and slot == 2 and "REVERSE" in key:
+    if split == "chest" and slot == 3 and "REVERSE" in key:
         return False
     if split == "back" and slot == 1 and "UPRIGHT" in key:
         return False

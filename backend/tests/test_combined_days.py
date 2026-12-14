@@ -284,6 +284,6 @@ def test_combined_day_is_one_session_not_two_routines():
     back = [ex(k) for k in ("REVERSE_GRIP_PULLDOWN", "V_GRIP_CABLE_ROW", "SINGLE_ARM_CABLE_ROW", "REVERSE_PEC_DECK",
                             "BARBELL_BICEPS_CURL", "KNEE_TO_CHEST", "WEIGHTED_PULL_UP")]
     assert [e["exercise_key"] for e in pick_main(chest, "chest")] == [
-        "BARBELL_BENCH_PRESS", "INCLINE_DUMBBELL_BENCH_PRESS", "PEC_DECK", "TRICEPS_PRESSDOWN"]
+        "BARBELL_BENCH_PRESS", "INCLINE_DUMBBELL_BENCH_PRESS", "TRICEPS_PRESSDOWN"]
     assert [e["exercise_key"] for e in pick_main(back, "back")] == [
-        "REVERSE_GRIP_PULLDOWN", "V_GRIP_CABLE_ROW", "REVERSE_PEC_DECK", "BARBELL_BICEPS_CURL"]
+        "REVERSE_GRIP_PULLDOWN", "V_GRIP_CABLE_ROW", "BARBELL_BICEPS_CURL"]
