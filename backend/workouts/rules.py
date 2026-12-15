@@ -30,6 +30,9 @@ from typing import Dict, Optional, Tuple
 # raw Garmin exerciseName -> (internal key, display name, muscle group)
 CANONICAL: Dict[str, Tuple[str, str, str]] = {
     # back squat (Garmin's Spanish UI calls BARBELL_SIFF_SQUAT "Sentadilla con barra")
+    # lat pulldown, normal grip (it was saved as the reverse-grip one)
+    "REVERSE_GRIP_PULLDOWN": ("LAT_PULLDOWN", "Lat Pulldown", "Back"),
+    "LAT_PULLDOWN": ("LAT_PULLDOWN", "Lat Pulldown", "Back"),
     "BARBELL_SIFF_SQUAT": ("BARBELL_SIFF_SQUAT", "Barbell Back Squat", "Legs"),
     "BARBELL_BACK_SQUAT": ("BARBELL_SIFF_SQUAT", "Barbell Back Squat", "Legs"),
     # hip thrust on a bench

@@ -335,3 +335,35 @@ def test_coach_reinforces_recovers_what_was_left_out_and_rotates():
     a = coach.rotation(db, wed, ["BARBELL_BICEPS_CURL"])
     b = coach.rotation(db, wed + timedelta(days=coach.ROTATE_DAYS), ["BARBELL_BICEPS_CURL"])
     assert bool(a) != bool(b)
+
+
+def test_arms_go_last_and_superset_only_when_one_of_them_can_move():
+    from backend.garmin.workout_push import arrange_workout
+    from backend.workouts.arrange import order_session
+
+    def ex(key, group):
+        return {"exercise_key": key, "muscle_group": group, "suggestion": {"action": "HOLD"}}
+
+    plan = order_session([ex("BARBELL_BENCH_PRESS", "Chest"), ex("TRICEPS_PRESSDOWN", "Triceps"),
+                          ex("LAT_PULLDOWN", "Back"), ex("BARBELL_BICEPS_CURL", "Biceps")])
+    assert [e["exercise_key"] for e in plan] == ["BARBELL_BENCH_PRESS", "LAT_PULLDOWN", "TRICEPS_PRESSDOWN", "BARBELL_BICEPS_CURL"]
+    assert [bool(e["superset"]) for e in plan] == [False, False, True, True]
+    two_machines = order_session([ex("TRICEPS_PRESSDOWN", "Triceps"), ex("CABLE_CURL", "Biceps")])
+    assert not any(e["superset"] for e in two_machines)
+
+    def step(cat, key, kind="interval"):
+        return {"type": "ExecutableStepDTO", "stepType": {"stepTypeKey": kind}, "category": cat, "exerciseName": key,
+                "endCondition": {"conditionTypeKey": "reps"}, "endConditionValue": 10.0}
+
+    def group(cat, key, n):
+        return {"type": "RepeatGroupDTO", "numberOfIterations": n, "workoutSteps": [
+            step(cat, key), {"type": "ExecutableStepDTO", "stepType": {"stepTypeKey": "rest"}}]}
+
+    workout = {"workoutName": "Pecho + Espalda", "workoutSegments": [{"workoutSteps": [
+        group("BENCH_PRESS", "BARBELL_BENCH_PRESS", 3), group("TRICEPS_EXTENSION", "TRICEPS_PRESSDOWN", 3),
+        group("PULL_UP", "LAT_PULLDOWN", 3), group("CURL", "BARBELL_BICEPS_CURL", 2)]}]}
+    assert arrange_workout(workout, plan) == ["TRICEPS_PRESSDOWN", "BARBELL_BICEPS_CURL"]
+    steps = workout["workoutSegments"][0]["workoutSteps"]
+    names = [[s.get("exerciseName") for s in g["workoutSteps"] if s.get("exerciseName")] for g in steps]
+    assert names == [["BARBELL_BENCH_PRESS"], ["LAT_PULLDOWN"], ["TRICEPS_PRESSDOWN", "BARBELL_BICEPS_CURL"]]
+    assert steps[-1]["numberOfIterations"] == 3 and len(steps[-1]["workoutSteps"]) == 3  # one rest after both

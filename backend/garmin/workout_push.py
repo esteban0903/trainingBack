@@ -596,6 +596,55 @@ def apply_overrides(workout: Dict[str, Any], overrides: Optional[Dict[str, Any]]
     return result
 
 
+# ---------------- Order and supersets ----------------
+
+def arrange_workout(workout: Dict[str, Any], exercises: List[Dict[str, Any]]) -> Optional[List[str]]:
+    """
+    The watch workout follows the order of the plan (arms last) and pairs the marked triceps + biceps
+    in one repeat block. Returns the superset's keys, if one was built.
+    """
+    name = workout.get("workoutName") or ""
+    position = {e["exercise_key"]: i for i, e in enumerate(exercises) if e.get("exercise_key")}
+
+    def keys_of(item) -> List[str]:
+        steps = _exec_steps([item])
+        return [_step_key(s, name, {}) for s, _ in steps if _is_exercise(s)]
+
+    pair = [e["exercise_key"] for e in exercises if e.get("superset")]
+    built = None
+    for seg in workout.get("workoutSegments") or []:
+        items = seg.get("workoutSteps") or []
+        ranked, last = [], -1
+        for n, item in enumerate(items):
+            keys = keys_of(item)
+            last = min((position[k] for k in keys if k in position), default=last)  # a loose rest stays put
+            ranked.append((last, n, item))
+        items = [item for _, _, item in sorted(ranked, key=lambda r: (r[0], r[1]))]
+
+        def working(key):  # the block with that exercise's working sets, alone in it
+            for item in items:
+                steps = [s for s, _ in _exec_steps([item]) if _is_exercise(s)]
+                if (item.get("type") == "RepeatGroupDTO" and steps and set(keys_of(item)) == {key}
+                        and any((s.get("stepType") or {}).get("stepTypeKey") == "interval" for s in steps)):
+                    return item
+            return None
+
+        if len(pair) == 2:
+            first, second = working(pair[0]), working(pair[1])
+            if first is not None and second is not None:
+                rests = [s for s in first["workoutSteps"] if (s.get("stepType") or {}).get("stepTypeKey") == "rest"]
+                work = [s for g in (first, second) for s in g["workoutSteps"]
+                        if (s.get("stepType") or {}).get("stepTypeKey") != "rest"]
+                first["workoutSteps"] = work + rests[-1:]
+                first["numberOfIterations"] = max(first.get("numberOfIterations") or 1, second.get("numberOfIterations") or 1)
+                first["endConditionValue"] = float(first["numberOfIterations"])
+                items = [i for i in items if i is not second]
+                built = pair
+        seg["workoutSteps"] = items
+    _renumber(workout)
+    return built
+
+
 # ---------------- Orchestration ----------------
 
 def _scheduled_on(client, workout_id: int, day: date) -> Optional[int]:
@@ -832,6 +881,9 @@ def push_session(
         **summary,
     }
 
+    superset = arrange_workout(workout, session_plan["exercises"])
+    if superset:
+        result["superset"] = superset
     result["warmups"] = warmups_of(workout)
     result["custom_warmups"] = sorted(k for k in rules if k not in chosen)
     final_working = _working_weights(workout)

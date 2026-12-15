@@ -43,6 +43,7 @@ FIXES: Dict[Tuple[Optional[str], str], Tuple[str, str, Optional[Tuple[str, ...]]
     ("WARM_UP", "ANKLE_DORSIFLEXION_WITH_BAND"): ("CALF_RAISE", "SEATED_DUMBBELL_TOE_RAISE", None),
     ("FLYE", "DUMBBELL_FLYE"): ("LATERAL_RAISE", "DUMBBELL_LATERAL_RAISE", None),
     ("ROW", "SEATED_CABLE_ROW"): ("ROW", "V_GRIP_CABLE_ROW", None),
+    ("PULL_UP", "REVERSE_GRIP_PULLDOWN"): ("PULL_UP", "LAT_PULLDOWN", None),  # he does the normal grip
     ("SIT_UP", "SIT_UP"): ("CRUNCH", "WEIGHTED_CRUNCH", None),
     # same stand-in, two exercises: decided by the workout
     ("FLYE", "KNEELING_REAR_FLYE"): ("ROW", "FACE_PULL", ("shoulders",)),

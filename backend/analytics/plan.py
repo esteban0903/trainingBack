@@ -27,6 +27,7 @@ from ..injuries.protocol import PHASES, active_injuries, adjust_for_injuries, ex
 from ..injuries.zones import movement_patterns, zone_impact, zone_label
 from ..recommendations.engine import _session_summary, build_set_plan, build_suggestion, recent_window, long_history_sessions, with_reps
 from ..workouts import coach
+from ..workouts.arrange import order_session
 from ..workouts.combine import MAX_SETS, pick_main
 from ..workouts.increments import min_weight, weight_increment
 from ..workouts.naming import DEFAULT_ROTATION, GYM_SPLITS, MAX_PARTS, SPLIT_BY_KEY, combo_key, meta_for, parts_of
@@ -523,10 +524,12 @@ def _build_split_plan(db: Session, split: str, today: date, monday: date, runs: 
     if split == "extra":
         plan = _build_single_plan(db, split, today, monday, runs, picked=coach.refuerzo(db, today))
         _mark_added(plan["exercises"], "")
+        plan["exercises"] = order_session(plan["exercises"])
         return plan
     plan = (_combined_plan(db, split, parts, today, monday, runs) if len(parts) > 1
             else _build_single_plan(db, split, today, monday, runs))
     _coach(db, plan, split, today, monday, runs)
+    plan["exercises"] = order_session(plan["exercises"])  # arms at the end, as a superset when possible
     return plan
 
 
