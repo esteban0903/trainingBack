@@ -297,11 +297,35 @@ def _planned_for(db: Session, day: date) -> Optional[Dict[str, Any]]:
     return _planned_info(db.query(PlannedRun).filter(PlannedRun.run_date == day).first())
 
 
+SHORT_RUN = 0.90       # did less than this much of the planned distance -> at least moderate
+VERY_SHORT_RUN = 0.75  # ... less than this -> hard: he couldn't finish it
+
+
+def planned_meters(session: Optional[Dict[str, Any]]) -> Optional[float]:
+    """Distance of a pasted session; None when some part of it is measured by time or lap button."""
+    def total(steps) -> Optional[float]:
+        out = 0.0
+        for s in steps or []:
+            if "repeat" in s:
+                inner = total(s.get("steps"))
+                if inner is None:
+                    return None
+                out += inner * int(s.get("repeat") or 1)
+            elif s.get("end") == "distance" and s.get("value"):
+                out += float(s["value"])
+            else:
+                return None
+        return out
+
+    return (total((session or {}).get("steps")) or None) if session else None
+
+
 def _planned_info(row: Optional[PlannedRun]) -> Optional[Dict[str, Any]]:
     if not row:
         return None
     session = json.loads(row.workout_json) if row.workout_json else None
-    return {"kind": row.kind, "title": row.title, "has_repeats": bool(session and any("repeat" in s for s in session.get("steps", [])))}
+    return {"kind": row.kind, "title": row.title, "distance_m": planned_meters(session),
+            "has_repeats": bool(session and any("repeat" in s for s in session.get("steps", [])))}
 
 
 def analyze(a: Activity, hist: History, planned: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -430,6 +454,15 @@ def analyze(a: Activity, hist: History, planned: Optional[Dict[str, Any]] = None
         times = "time" if stops["count"] == 1 else "times"
         reasons.insert(0, f"You had to walk or stop {stops['count']} {times} ({seconds // 60}:{seconds % 60:02d} min, "
                           f"{share:.0%} of the run).")
+
+    # Cutting the run short says he was tired, even if the heart rate looks calm
+    goal = (planned or {}).get("distance_m")
+    if goal and dist and dist < goal * SHORT_RUN:
+        if dist < goal * VERY_SHORT_RUN:
+            effort = "hard"
+        elif effort == "easy":
+            effort = "moderate"
+        reasons.insert(0, f"You did {dist / 1000:.1f} of the {goal / 1000:.1f} km planned ({dist / goal:.0%}).")
 
     verdict = {
         "easy": "Easy for you: you usually run like this, legs should be fine for the gym.",

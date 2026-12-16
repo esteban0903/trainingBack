@@ -367,3 +367,24 @@ def test_arms_go_last_and_superset_only_when_one_of_them_can_move():
     names = [[s.get("exerciseName") for s in g["workoutSteps"] if s.get("exerciseName")] for g in steps]
     assert names == [["BARBELL_BENCH_PRESS"], ["LAT_PULLDOWN"], ["TRICEPS_PRESSDOWN", "BARBELL_BICEPS_CURL"]]
     assert steps[-1]["numberOfIterations"] == 3 and len(steps[-1]["workoutSteps"]) == 3  # one rest after both
+
+
+def test_a_run_cut_short_counts_as_tiring():
+    from backend.running.effort import History, analyze, planned_meters
+    from backend.database.models import RunningActivity
+
+    session = {"steps": [{"end": "distance", "value": 1000}, {"repeat": 2, "steps": [{"end": "distance", "value": 1900}]}]}
+    assert planned_meters(session) == 4800
+    assert planned_meters({"steps": [{"end": "time", "value": 600}]}) is None
+
+    def run(meters):
+        a = Activity(id=1, garmin_activity_id=1, activity_name="Easy Run", activity_type="RUNNING",
+                     start_time_local=datetime(2026, 12, 15, 11), duration_seconds=1500, average_hr=140, max_hr=170,
+                     aerobic_te=2.4)
+        a.running = RunningActivity(distance_meters=meters, average_pace_sec_km=490)
+        return analyze(a, History([]), {"kind": "easy", "distance_m": 4800.0})
+
+    assert run(4800)["effort"] == "easy" and run(4500)["effort"] == "easy"
+    assert run(4000)["effort"] == "moderate"
+    short = run(3000)
+    assert short["effort"] == "hard" and "3.0 of the 4.8 km" in short["reasons"][0]
