@@ -388,3 +388,124 @@ def test_a_run_cut_short_counts_as_tiring():
     assert run(4000)["effort"] == "moderate"
     short = run(3000)
     assert short["effort"] == "hard" and "3.0 of the 4.8 km" in short["reasons"][0]
+
+
+def _runs(db, rows, plans=()):
+    """rows: (day, km, avg_hr); plans: (day, km planned)."""
+    from backend.database.models import PlannedRun, RunningActivity
+
+    base = 1000 + db.query(Activity).count()
+    for i, (day, km, hr) in enumerate(rows):
+        a = Activity(garmin_activity_id=base + i, activity_name="Run", activity_type="RUNNING",
+                     start_time_local=datetime.combine(day, datetime.min.time()).replace(hour=7),
+                     duration_seconds=km * 420, average_hr=hr, max_hr=hr + 25, aerobic_te=2.0)
+        a.running = RunningActivity(distance_meters=km * 1000, average_pace_sec_km=420)
+        db.add(a)
+    for day, km in plans:
+        db.add(PlannedRun(run_date=day, kind="easy", title="Carrera Suave", workout_json=json.dumps(
+            {"date": day.isoformat(), "title": "Carrera Suave", "kind": "easy", "distance_km": km,
+             "steps": [{"type": "interval", "end": "distance", "value": km * 1000, "targets": []}]})))
+    db.commit()
+
+
+def _stable_weeks(db, start, weeks=4, km=(3.5, 3.0, 4.5)):
+    rows, plans = [], []
+    for w in range(weeks):
+        for off, k in zip((1, 3, 6), km):  # Tue, Thu, Sun
+            d = start + timedelta(days=7 * w + off)
+            rows.append((d, k, 140))
+            plans.append((d, k))
+    _runs(db, rows, plans)
+
+
+def test_auto_plan_builds_when_everything_was_finished_and_easy():
+    from backend.running.auto_plan import build_plan
+
+    db = _db()
+    start = date(2026, 11, 2)  # a Monday
+    _stable_weeks(db, start)   # 4 weeks of 11 km, finished
+    plan = build_plan(db, date(2026, 11, 30), late=False)
+    assert plan["mode"] == "build" and 11.5 <= plan["target_km"] <= 12.6
+    days = [date.fromisoformat(s["date"]).weekday() for s in plan["sessions"]]
+    assert days == [1, 3, 6]  # Tue, Thu, Sun
+    long_run = plan["sessions"][-1]
+    assert long_run["title"] == "Carrera Larga" and long_run["distance_km"] <= 5.0 * 1.1 + 0.2
+    assert all(s["distance_km"] >= 2 for s in plan["sessions"])
+
+
+def test_auto_plan_cuts_back_when_he_skipped_and_cut_runs_short():
+    from backend.running.auto_plan import build_plan
+
+    db = _db()
+    start = date(2026, 11, 2)
+    _stable_weeks(db, start, weeks=3)
+    # last week: planned 4.8 / 3.5 / 4.5, did 3.0 / 2.2 and skipped the Sunday
+    last = start + timedelta(days=21)
+    _runs(db, [(last + timedelta(days=1), 3.0, 150), (last + timedelta(days=3), 2.2, 152)],
+          [(last + timedelta(days=1), 4.8), (last + timedelta(days=3), 3.5), (last + timedelta(days=6), 4.5)])
+    plan = build_plan(db, last + timedelta(days=6), late=True)  # Sunday afternoon: plans from Monday
+    assert plan["from"] == (last + timedelta(days=7)).isoformat()
+    assert plan["mode"] == "deload" and plan["target_km"] < 10.0
+    assert plan["week_km"] <= 0.85 * 11.0 and all(s["role"] in ("easy", "long") for s in plan["sessions"])
+    assert max(s["distance_km"] for s in plan["sessions"]) <= 5.0
+
+
+def test_auto_plan_return_after_a_week_without_running_and_no_intervals_when_rebuilding():
+    from backend.running.auto_plan import build_plan
+
+    db = _db()
+    start = date(2026, 11, 2)
+    _stable_weeks(db, start, weeks=3)
+    plan = build_plan(db, start + timedelta(days=28), late=False)  # nothing in the last 7 days
+    assert plan["mode"] == "return" and 6.0 <= plan["target_km"] <= 7.5
+    assert not any(s["kind"] == "intervals" for s in plan["sessions"])
+
+
+def test_auto_plan_split_respects_cap_and_minimum():
+    from backend.running.auto_plan import split
+
+    assert split(12.0, ["easy", "intervals", "long"], 5.5) == [3.7, 3.2, 5.0]
+    capped = split(14.0, ["easy", "intervals", "long"], 4.5)
+    assert max(capped) <= 4.5 and capped[2] == 4.5
+    assert split(5.0, ["easy", "intervals", "long"], 5.0).count(0.0) == 1  # too short for three runs of 2 km
+
+
+def test_auto_plan_intervals_only_after_three_good_weeks():
+    from backend.running.auto_plan import build_plan
+
+    db = _db()
+    start = date(2026, 9, 7)
+    _stable_weeks(db, start, weeks=7, km=(4.0, 4.0, 5.5))  # 7 weeks of 13.5 km, all easy and finished
+    plan = build_plan(db, start + timedelta(days=49), late=False)
+    kinds = [s["kind"] for s in plan["sessions"]]
+    assert plan["mode"] in ("build", "hold")
+    assert "intervals" in kinds or any(s["role"] == "medium" for s in plan["sessions"])
+    total = sum(s["distance_km"] for s in plan["sessions"])
+    assert abs(total - plan["week_km"]) < 0.05
+    for s in plan["sessions"]:  # each session adds up to its distance
+        from backend.running.effort import planned_meters
+
+        assert abs(planned_meters(s) / 1000 - s["distance_km"]) < 0.06
+
+
+def test_auto_plan_saves_keeps_pasted_ones_and_restores_them():
+    from backend.database.models import PlannedRun
+    from backend.running.auto_plan import apply_plan, build_plan, restore_manual, set_enabled
+
+    db = _db()
+    start = date(2026, 11, 2)
+    _stable_weeks(db, start)
+    today = date(2026, 11, 30)
+    pasted = date(2026, 12, 1)  # a Tuesday with the physio's session
+    db.add(PlannedRun(run_date=pasted, kind="easy", title="Fisio", workout_json=json.dumps(
+        {"date": pasted.isoformat(), "title": "Fisio", "kind": "easy", "distance_km": 9.9, "steps": []})))
+    db.commit()
+    out = set_enabled(db, None, today, True)
+    row = db.query(PlannedRun).filter(PlannedRun.run_date == pasted).first()
+    assert out["enabled"] and json.loads(row.workout_json)["auto"] is True and row.title != "Fisio"
+    again = apply_plan(db, None, today, build_plan(db, today, late=False))
+    assert again["changed"] == []  # same data, same sessions: nothing to resend
+    set_enabled(db, None, today, False)
+    row = db.query(PlannedRun).filter(PlannedRun.run_date == pasted).first()
+    assert row.title == "Fisio" and json.loads(row.workout_json)["distance_km"] == 9.9
+    assert db.query(PlannedRun).filter(PlannedRun.run_date > pasted).count() == 0

@@ -291,8 +291,22 @@ def trigger_sync_get(
             res["workout_push"] = push_session(db, garmin_service._get_client(), local_today())
         except Exception as e:
             res["workout_push"] = {"status": "FAILED", "message": str(e)}
+    res["run_auto"] = _auto_run_plan_safely(db)
     res["run_push"] = _push_today_run_safely(db)
     return res
+
+
+def _auto_run_plan_safely(db: Session) -> Dict[str, Any]:
+    """Morning sync: automatic distances are recalculated with the new runs and last night's recovery."""
+    from ..running import auto_plan
+
+    try:
+        client = None if garmin_service.mock_mode else garmin_service._get_client()
+        out = auto_plan.refresh(db, client, local_today())
+        return out if out is not None else {"status": "SKIPPED"}
+    except Exception as e:
+        db.rollback()
+        return {"status": "FAILED", "message": str(e)}
 
 
 def _push_today_run_safely(db: Session) -> Dict[str, Any]:
@@ -863,6 +877,47 @@ def delete_running_session(run_date: date, db: Session = Depends(get_db)):
     if not found:
         raise HTTPException(status_code=404, detail="No run planned that day")
     return {"deleted": run_date.isoformat()}
+
+
+class RunAutoRequest(BaseModel):
+    enabled: bool
+
+
+@router.get("/running/auto")
+def running_auto_plan(db: Session = Depends(get_db)):
+    """Automatic distances: on/off and the plan the next 7 days would get (nothing is saved here)."""
+    from ..running import auto_plan
+
+    return {"enabled": auto_plan.get_enabled(db), "plan": auto_plan.build_plan(db, local_today())}
+
+
+@router.put("/running/auto")
+def set_running_auto_plan(payload: RunAutoRequest, db: Session = Depends(get_db)):
+    """On: builds and saves the sessions (pasted ones in those days are kept to restore). Off: restores them."""
+    from ..running import auto_plan
+
+    client = None if garmin_service.mock_mode else garmin_service._get_client()
+    try:
+        return auto_plan.set_enabled(db, client, local_today(), payload.enabled)
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=502, detail=str(e))
+
+
+@router.post("/running/auto/apply")
+def apply_running_auto_plan(db: Session = Depends(get_db)):
+    """Recalculates now with the latest runs and recovery data and saves the sessions."""
+    from ..running import auto_plan
+
+    if not auto_plan.get_enabled(db):
+        raise HTTPException(status_code=400, detail="Automatic distances are off")
+    client = None if garmin_service.mock_mode else garmin_service._get_client()
+    try:
+        plan = auto_plan.build_plan(db, local_today())
+        return {"plan": plan, **auto_plan.apply_plan(db, client, local_today(), plan)}
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=502, detail=str(e))
 
 
 class RoutineExcludesRequest(BaseModel):
