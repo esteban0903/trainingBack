@@ -237,3 +237,18 @@ def test_marking_sick_takes_gym_and_run_off_the_watch(db, monkeypatch):
     assert watch.gone == [("off", 9), ("off", 8), ("deleted", 7)]
     assert db.query(PlannedRun).one().sent_at is None and day_status.status_on(db, MON) == "sick"
     assert R._push_today_run_safely(db)["message"] == "Sick today"
+
+
+def test_the_week_says_why_each_session_goes_there(db):
+    from backend.analytics.run_plan import plan_week
+
+    for i in (1, 3, 6):  # Tue, Thu and the long one on Sunday
+        km = 5.0 if i == 6 else 3.0
+        db.add(PlannedRun(run_date=MON + timedelta(days=i), kind="long" if i == 6 else "easy", workout_json=json.dumps({"distance_km": km, "steps": []})))
+    db.commit()
+    last = {"legs": MON - timedelta(days=3), "chest": MON - timedelta(days=5), "back": MON - timedelta(days=5), "glutes": MON}
+    week = plan_week(db, MON + timedelta(days=1), ["legs", "chest", "glutes", "back"], {"glutes": MON}, False, last_trained=last, skip_run_days=True)
+    wed = week["days"][2]
+    assert wed["gym"]["split"] == "legs" and "Friday would be more tiring" in wed["why"][0]
+    assert wed["why"][1] == "last done 5 days before"
+    assert week["days"][0]["why"] == []

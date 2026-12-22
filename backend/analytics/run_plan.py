@@ -457,6 +457,37 @@ def run_days(db: Session, monday: date, runs: Dict[date, Dict[str, Any]]) -> set
     return days
 
 
+def _why(d: date, split: str, options: Dict[Tuple[date, str], tuple], runs: Dict[date, Dict[str, Any]],
+         last_trained: Optional[Dict[str, date]]) -> List[str]:
+    """What tipped the balance: the chosen session against the best week with another one on that day."""
+    main = next((p for p in parts_of(split) if (d, p) in options), None)
+    if main is None:
+        return []
+    names = meta_for(split)["short"]
+    others = sorted((c, s) for (day, s), c in options.items() if day == d and s not in parts_of(split))
+    out: List[str] = []
+    if not others:
+        out.append("it is the only one left this week")
+    else:
+        mine, (cost, other) = options[(d, main)], others[0]
+        reason = next((i for i in range(len(mine)) if mine[i] != cost[i]), None)
+        if reason == 0:
+            out.append("this way more sessions fit in the week")
+        elif reason == 1:
+            day2 = next((day for (day, s), c in sorted(options.items()) if s == main and day != d and c == cost), None)
+            tired = load_score(runs, day2, main)["notes"] if day2 else []
+            out.append(f"{names} on {day2.strftime('%A')} would be more tiring ({', '.join(tired).lower()})" if tired
+                       else "it is the order with the least fatigue from your runs")
+        elif reason == 2:
+            out.append("it leaves a rest day between sessions")
+        elif reason == 3:
+            out.append("it is the one you have gone longest without training")
+    when = max((x for x in ((last_trained or {}).get(p) for p in parts_of(split)) if x), default=None)
+    if when:
+        out.append(f"last done {(d - when).days} days before")
+    return out
+
+
 def plan_week(
     db: Session,
     today: date,
@@ -503,6 +534,7 @@ def plan_week(
         free_days = [d for d in free_days if d not in running]
 
     best: Optional[tuple] = None
+    options: Dict[Tuple[date, str], tuple] = {}  # best week found with each session on each day
     if cycle_for is not None:
         free_days_cycle = {d: cycle_for(d) for d in free_days}
         free_days, pending = [], []
@@ -531,6 +563,9 @@ def plan_week(
             upper_spots = sum(1 for s in splits if s not in LOWER_BODY_SPLITS)
             covered = k + min(uppers_out, upper_spots) if cycle_for is None else k
             cost = (-covered, fatigue, back_to_back, inversions, lateness)
+            for d, s in zip(days, splits):
+                if (d, s) not in options or cost < options[(d, s)]:
+                    options[(d, s)] = cost
             if best is None or cost < best[0]:
                 best = (cost, list(zip(days, splits)))
     assigned: Dict[date, str] = dict(best[1]) if best else {}
@@ -577,6 +612,7 @@ def plan_week(
             "is_past": d < today,
             "run": runs.get(d),
             "gym": gym,
+            "why": _why(d, split, options, runs, last_trained) if best and split and not done_split and d not in fixed else [],
         })
     return {
         "days": days_out,
