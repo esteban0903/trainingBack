@@ -19,6 +19,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import Session, selectinload
 
+from ..database.memo import memoized
 from ..database.models import Activity, PlannedRun
 from ..workouts.increments import step_drop
 from ..workouts.naming import DEFAULT_ROTATION, SPLIT_BY_KEY, combo_key, meta_for, parts_of
@@ -78,6 +79,7 @@ def _run_entry(kind: str, source: str, note: Optional[str] = None, km: Optional[
     }
 
 
+@memoized
 def get_runs(db: Session, start: date, end: date, today: Optional[date] = None) -> Dict[date, Dict[str, Any]]:
     """Runs per day in [start, end]: recorded runs win; planned runs count for today and the future."""
     today = today or date.today()
@@ -186,6 +188,14 @@ def _wellness_points(w: Optional[Dict[str, Any]]) -> Tuple[int, List[str]]:
     """
     if not w:
         return 0, []
+    felt = w.get("felt")
+    if felt:  # what he says about his own body weighs more than any "well recovered"
+        pts, notes = _watch_points(w)
+        return max(pts, 0) + felt["points"], [felt["note"]] + [n for n in notes if not n.startswith("well recovered")]
+    return _watch_points(w)
+
+
+def _watch_points(w: Dict[str, Any]) -> Tuple[int, List[str]]:
     pts, notes = 0, []
     score = w.get("readiness_score")
     if score is not None:
@@ -239,8 +249,9 @@ def _bad_night(w: Optional[Dict[str, Any]]) -> bool:
 
 
 def run_volume_lookup(db: Session, start: date, today: date) -> Callable[[date], Optional[float]]:
-    """day -> running km of its week (done + still planned) divided by the km of the week before."""
-    first = start - timedelta(days=start.weekday() + 7)
+    """day -> running km of its week (done + still planned) divided by his usual week: last week or the
+    mean of the last 4, whichever is higher (after a light week, going back to normal is not a jump)."""
+    first = start - timedelta(days=start.weekday() + 28)
     last = today + timedelta(days=14)
     done: Dict[date, float] = {}
     for a in (db.query(Activity)
@@ -260,7 +271,8 @@ def run_volume_lookup(db: Session, start: date, today: date) -> Callable[[date],
 
     def lookup(day: date) -> Optional[float]:
         monday = day - timedelta(days=day.weekday())
-        before = sum(done.get(monday - timedelta(days=i), 0.0) for i in range(1, 8))
+        past = [sum(done.get(monday - timedelta(days=7 * w + i), 0.0) for i in range(1, 8)) for w in range(4)]
+        before = max(past[0], sum(past) / 4) if past[0] else 0.0
         if before <= 0:
             return None
         week = [monday + timedelta(days=i) for i in range(7)]
@@ -314,7 +326,7 @@ def load_score(
             notes.append("Long run of the week in 2 days")
         if volume and volume >= VOLUME_BUILD_RATIO:
             score += 1
-            notes.append(f"running volume up {round((volume - 1) * 100)}% on last week")
+            notes.append(f"running volume up {round((volume - 1) * 100)}% over your usual week")
         if race_soon:
             score += 2
             notes.append("race in the next 2 days")

@@ -8,10 +8,11 @@ optional: a watch without HRV or a failed request just leaves that field empty.
 
 import logging
 from datetime import date, datetime, timedelta
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
+from ..database.memo import memoized
 from ..database.models import DailyWellness
 
 logger = logging.getLogger("garmin.wellness")
@@ -143,17 +144,25 @@ def sync_wellness(db: Session, client, today: date, days: int = 3) -> Dict[str, 
     return stored
 
 
+@memoized
+def _all_rows(db: Session) -> List[DailyWellness]:
+    return db.query(DailyWellness).order_by(DailyWellness.day.desc()).all()
+
+
+def _rows_between(db: Session, start: date, end: date) -> List[DailyWellness]:
+    """Readings of [start, end], newest first."""
+    if "memo" in db.info:  # many days are going to be asked for: one query for all of them
+        return [r for r in _all_rows(db) if start <= r.day <= end]
+    return (db.query(DailyWellness).filter(DailyWellness.day >= start, DailyWellness.day <= end)
+            .order_by(DailyWellness.day.desc()).all())
+
+
 def latest_wellness(db: Session, target: date) -> Optional[DailyWellness]:
     """
     Most recent reading on/before `target` (at most 1 day old). A row for `target` that was saved
     before he woke up (late-night sync: no readiness, no sleep yet) loses to the full row of the day before.
     """
-    rows = (
-        db.query(DailyWellness)
-        .filter(DailyWellness.day <= target, DailyWellness.day >= target - timedelta(days=1))
-        .order_by(DailyWellness.day.desc())
-        .all()
-    )
+    rows = _rows_between(db, target - timedelta(days=1), target)
     for r in rows:
         if r.readiness_score is not None or r.sleep_seconds or r.sleep_score is not None:
             return r
@@ -187,17 +196,20 @@ def wellness_dict(w: Optional[DailyWellness]) -> Optional[Dict[str, Any]]:
 BASELINE_DAYS = 30
 
 
+@memoized
 def wellness_context(db: Session, target: date) -> Optional[Dict[str, Any]]:
     """Latest reading + the runner's own 30-day baselines (so 'low' means low FOR HIM)."""
+    from ..analytics.day_status import felt_points
+
+    felt = felt_points(db, target)
     w = latest_wellness(db, target)
+    if w is None and felt[0]:
+        w = DailyWellness(day=target)  # nothing from the watch, but he said how he feels
     out = wellness_dict(w)
     if out is None:
         return None
-    rows = (
-        db.query(DailyWellness)
-        .filter(DailyWellness.day < w.day, DailyWellness.day >= w.day - timedelta(days=BASELINE_DAYS))
-        .all()
-    )
+    out["felt"] = {"points": felt[0], "note": felt[1]} if felt[0] else None
+    rows = _rows_between(db, w.day - timedelta(days=BASELINE_DAYS), w.day - timedelta(days=1))
 
     def base(attr: str) -> Optional[float]:
         vals = sorted(getattr(r, attr) for r in rows if getattr(r, attr) is not None)

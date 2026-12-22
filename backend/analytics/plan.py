@@ -22,16 +22,18 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session, selectinload
 
+from ..database.memo import memoized, reads_once, setting
 from ..database.models import Activity, AppMeta, Exercise, Injury, StrengthExercise, StrengthWorkout, SyncLog
 from ..injuries.protocol import PHASES, active_injuries, adjust_for_injuries, exercise_effect, running_advice
 from ..injuries.zones import movement_patterns, zone_impact, zone_label
-from ..recommendations.engine import _session_summary, build_set_plan, build_suggestion, recent_window, long_history_sessions, with_reps
+from ..recommendations.engine import _session_summary, build_set_plan, build_suggestion, recent_window, recent_sessions_many, with_reps
 from ..workouts import coach
 from ..workouts.arrange import order_session
 from ..workouts.combine import MAX_SETS, pick_main
 from ..workouts.increments import min_weight, weight_increment
 from ..workouts.naming import DEFAULT_ROTATION, GYM_SPLITS, MAX_PARTS, SPLIT_BY_KEY, combo_key, meta_for, parts_of
-from .run_plan import GYM_WEEKDAYS, LOWER_BODY_SPLITS, apply_running_context, get_runs, load_score, plan_week, run_volume_lookup
+from .day_status import get_all as get_status
+from .run_plan import GYM_WEEKDAYS, LOWER_BODY_SPLITS, apply_running_context, get_runs, load_score, plan_week, planned_sessions_by_day, run_volume_lookup
 
 LOOKBACK_WEEKS = 10
 
@@ -87,7 +89,7 @@ ROTATION_KEY = "gym_rotation"
 
 def get_rotation(db: Session) -> List[str]:
     """The user's split order (Settings); the default order when nothing valid is saved."""
-    row = db.get(AppMeta, ROTATION_KEY)
+    row = setting(db, ROTATION_KEY)
     try:
         saved = json.loads(row.value) if row and row.value else []
     except ValueError:
@@ -125,7 +127,7 @@ def get_schedule(db: Session) -> Optional[List[Optional[str]]]:
     Fixed week (Settings): 7 slots Monday..Sunday, each a split key or None (rest).
     None when not set (or every day is rest): then the rolling rotation is used.
     """
-    row = db.get(AppMeta, SCHEDULE_KEY)
+    row = setting(db, SCHEDULE_KEY)
     try:
         saved = json.loads(row.value) if row and row.value else None
     except ValueError:
@@ -162,7 +164,7 @@ def get_day_overrides(db: Session) -> Dict[str, List[str]]:
     What the user chose for a specific date, on top of the usual week: {"2026-12-09": ["chest", "back"],
     "2026-12-11": []}. A list of 1-2 gym splits; an empty list = rest that day.
     """
-    row = db.get(AppMeta, OVERRIDES_KEY)
+    row = setting(db, OVERRIDES_KEY)
     try:
         saved = json.loads(row.value) if row and row.value else {}
     except ValueError:
@@ -206,7 +208,7 @@ AUTO_KEY = "gym_auto_plan"
 
 def get_auto(db: Session) -> bool:
     """Auto mode: the app decides each week what goes on which day (runs, fatigue, what is done)."""
-    row = db.get(AppMeta, AUTO_KEY)
+    row = setting(db, AUTO_KEY)
     return bool(row and row.value == "1")
 
 
@@ -229,6 +231,7 @@ def normalize_split(split: Optional[str]) -> Optional[str]:
     return None
 
 
+@reads_once
 def get_today_plan(db: Session, today: Optional[date] = None, split: Optional[str] = None) -> Dict[str, Any]:
     today = today or date.today()
     monday = _week_monday(today)
@@ -274,6 +277,10 @@ def get_today_plan(db: Session, today: Optional[date] = None, split: Optional[st
     anchor_date = anchor.start_time_local.date() if anchor else None
 
     overrides = get_day_overrides(db)
+    day_status = get_status(db)
+    for iso, state in day_status.items():
+        if state == "sick" and iso >= today.isoformat():
+            overrides[iso] = []  # sick: that day is off, its session moves to another one
 
     def cycle_for(d: date) -> Optional[str]:
         chosen_for_day = overrides.get(d.isoformat())
@@ -353,6 +360,8 @@ def get_today_plan(db: Session, today: Optional[date] = None, split: Optional[st
         "week": week["days"],
         "unscheduled": week["unscheduled"],
         "run_today": runs.get(today),
+        "run_session": None if day_status.get(today.isoformat()) == "sick" else planned_sessions_by_day(db, today, today, today).get(today.isoformat()),
+        "day_status": day_status.get(today.isoformat()),
         "data_status": data_status(db),
     }
 
@@ -395,6 +404,7 @@ def _split_groups(sessions: List[Activity]) -> set:
     return groups
 
 
+@memoized
 def _gym_groups_by_day(db: Session, start: date, end: date) -> Dict[date, set]:
     """day -> muscle groups trained that day (gym sessions in [start, end))."""
     acts = (
@@ -693,12 +703,13 @@ def _build_single_plan(db: Session, split: str, today: date, monday: date, runs:
 
     excluded = set(excluded_for(db, split))  # exercises the user dropped from this day for good
     exercises_out = []
+    history = recent_sessions_many(db, [se.exercise_id for se in ordered + skipped], before=start_of_today)
     for se, was_skipped in [(e, False) for e in ordered] + [(e, True) for e in skipped]:
         ex = se.exercise
         name_l = (ex.display_name or "").lower()
         if "unknown" in name_l or (ex.name or "").upper() in excluded:
             continue
-        long_rows = long_history_sessions(db, ex.id, before=start_of_today)  # one query for both views
+        long_rows = history[ex.id]
         rows = recent_window(long_rows, start_of_today)
         if not rows:
             continue
@@ -736,6 +747,7 @@ def _build_single_plan(db: Session, split: str, today: date, monday: date, runs:
             "previous": prev,
             "weight_change_vs_previous": delta,
             "suggestion": suggestion,
+            "weight_alert": getattr(long_rows[0][0], "ignored_slips", None),  # sessions left out: impossible weight
         })
 
     rest_suggested = trim_for_fatigue(exercises_out, load)

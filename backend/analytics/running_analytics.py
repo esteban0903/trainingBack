@@ -260,7 +260,7 @@ def get_running_analytics(db: Session) -> Dict[str, Any]:
     weekly_workload = []
     peak_weekly_km = 0.0
     peak_week_label = ""
-    prev_week_km = None
+    km_by_week = {k: sum(r[1] for r in v) for k, v in weekly_runs.items()}
 
     for week_iso in sorted_week_starts:
         runs_in_week = weekly_runs[week_iso]
@@ -274,20 +274,20 @@ def get_running_analytics(db: Session) -> Dict[str, Any]:
             peak_weekly_km = w_km
             peak_week_label = f"{w_monday.strftime('%b %d')} - {w_sunday.strftime('%b %d, %Y')}"
 
-        # Volume change percentage (Week-over-week)
+        # Against his usual level: the mean of the 4 calendar weeks before (weeks off count as 0).
+        # One light week no longer turns a normal one into "overload".
         change_pct = None
         overload_flag = "SAFE"
-        if prev_week_km is not None and prev_week_km > 0:
-            change_pct = round(((w_km - prev_week_km) / prev_week_km) * 100.0, 1)
-            # Coaching physiology rule: >20% increase is a high injury risk spike; 10-20% is moderate
-            if change_pct > 20.0:
+        before = [km_by_week.get((w_monday - timedelta(days=7 * i)).isoformat(), 0.0) for i in range(1, 5)]
+        usual = sum(before) / 4
+        if usual > 0:
+            change_pct = round((w_km - usual) / usual * 100.0, 1)
+            if w_km > max(before) and change_pct > 50.0:
                 overload_flag = "SPIKE"
-            elif change_pct > 10.0:
+            elif w_km > max(before) and change_pct > 25.0:
                 overload_flag = "MODERATE"
             elif change_pct < -20.0:
                 overload_flag = "REDUCED"
-        
-        prev_week_km = w_km
 
         weekly_workload.append({
             "week_start": week_iso,

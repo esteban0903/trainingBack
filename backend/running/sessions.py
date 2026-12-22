@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
+from ..database.memo import setting
 from ..database.models import AppMeta, PlannedRun
 from .workout_text import parse_week, session_from_dict, session_to_dict, to_garmin_workout
 
@@ -26,7 +27,7 @@ AUTO_SEND_KEY = "auto_send_running"
 
 # ------------------------------------------------------------------ settings
 def get_auto_send(db: Session) -> bool:
-    row = db.get(AppMeta, AUTO_SEND_KEY)
+    row = setting(db, AUTO_SEND_KEY)
     return bool(row and row.value == "true")
 
 

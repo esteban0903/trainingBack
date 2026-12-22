@@ -4,8 +4,10 @@ Heart-rate and pace targets for each run
 While he plans his own runs (switch in Settings; off when a coach writes them),
 every planned run gets an HR range and/or a pace range built from his data:
 
-* HR zones from his heart-rate reserve (Karvonen): max HR from his runs, resting
-  HR from the watch.
+* HR zones from his lactate threshold (measured by the watch, refreshed every morning).
+  Without it: heart-rate reserve (Karvonen), max HR from his runs and resting HR.
+* A reality check: easy never asks for less than the heart rate he actually runs at when
+  he goes easy. A zone he can only reach by walking is not a running zone.
 * Pace from HIS pace-vs-HR relationship: a line fitted on the km splits of the
   last weeks (pace at the HR range ends), so easy really means easy for him today.
 * The run type comes from the pasted session (intervals, tempo, long...) or from
@@ -24,6 +26,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
+from ..database.memo import memoized, reads_once, setting
+from ..analytics.day_status import status_on
 from ..database.models import AppMeta, PlannedRun
 
 ENABLED_KEY = "run_targets_enabled"
@@ -40,19 +44,33 @@ HRR = {
     "tempo": (0.78, 0.86),
     "intervals": (0.86, 0.94),  # the fast reps
     "strides": (0.72, 0.80),    # coming back: short relaxed pick-ups
+    "medium": (0.74, 0.82),     # steady finish, still able to talk
 }
+# share of the lactate threshold heart rate, used when the watch has measured it
+LTHR = {
+    "recovery": (0.75, 0.83),
+    "easy": (0.78, 0.87),
+    "long": (0.78, 0.87),
+    "medium": (0.87, 0.93),
+    "tempo": (0.94, 0.99),
+    "intervals": (0.97, 1.03),
+    "strides": (0.88, 0.95),
+}
+THRESHOLD_KEY = "lactate_threshold_hr"
+EASY_TYPES = ("recovery", "easy", "long")
+MIN_WIDTH = 12  # bpm: a narrower range beeps all the time
 LABELS = {"easy": "Easy run", "long": "Long run", "tempo": "Tempo", "intervals": "Intervals", "recovery": "Recovery run",
           "race": "Race"}
 
 
 # ------------------------------------------------------------------ settings
 def get_enabled(db: Session) -> bool:
-    row = db.get(AppMeta, ENABLED_KEY)
+    row = setting(db, ENABLED_KEY)
     return row is None or row.value != "false"  # on by default
 
 
 def get_pattern(db: Session) -> Dict[int, str]:
-    row = db.get(AppMeta, PATTERN_KEY)
+    row = setting(db, PATTERN_KEY)
     try:
         raw = json.loads(row.value) if row and row.value else None
     except ValueError:
@@ -91,6 +109,47 @@ def _fmt_pace(s: Optional[float]) -> Optional[str]:
         return None
     s = int(round(s))
     return f"{s // 60}:{s % 60:02d}"
+
+
+def threshold_hr(db: Session) -> Optional[float]:
+    row = setting(db, THRESHOLD_KEY)
+    try:
+        v = float(json.loads(row.value)["hr"]) if row and row.value else None
+    except (ValueError, KeyError, TypeError):
+        return None
+    return v if v and 120 <= v <= 210 else None
+
+
+def sync_threshold(db: Session, client) -> Optional[int]:
+    """Lactate threshold HR the watch detected (it changes as he gets fitter)."""
+    data = (client.get_lactate_threshold() or {}).get("speed_and_heart_rate") or {}
+    hr = data.get("heartRate")
+    if not hr or not 120 <= float(hr) <= 210:
+        return None
+    value = json.dumps({"hr": int(hr), "measured": str(data.get("calendarDate") or "")[:10]})
+    row = db.get(AppMeta, THRESHOLD_KEY)
+    if row is None:
+        db.add(AppMeta(key=THRESHOLD_KEY, value=value))
+    else:
+        row.value = value
+    db.commit()
+    return int(hr)
+
+
+def easy_floor(runs: List[Any], end: datetime) -> Optional[int]:
+    """
+    The lowest heart rate he really holds while running: the low end (20%) of the average HR of his
+    calmest half of km splits in the last 6 weeks.
+    """
+    hrs = sorted(
+        s.average_hr for a in runs if a.running and a.start_time_local >= end - timedelta(days=42)
+        for s in (a.running.splits or [])
+        if s.average_hr and (s.distance_meters or 0) >= 400 and s.pace_sec_km and s.pace_sec_km <= 600
+    )
+    if len(hrs) < 10:
+        return None
+    calm = hrs[: len(hrs) // 2]
+    return int(calm[int(len(calm) * 0.2)])
 
 
 def fit_pace_hr(points: List[Tuple[float, float]]) -> Optional[Dict[str, float]]:
@@ -148,6 +207,8 @@ def runner_profile(db: Session, day: date) -> Dict[str, Any]:
     return {
         "hr_max": float(hr_max) if hr_max else None,
         "hr_rest": float(rest),
+        "threshold": threshold_hr(db),
+        "easy_floor": easy_floor(runs, end),
         "fit": fit,
         "usual_pace": median(paces) if paces else None,
         "fast_pace": paces[max(0, int(len(paces) * 0.10) - 1)] if len(paces) >= 10 else None,
@@ -165,16 +226,46 @@ def _hr(profile: Dict[str, Any], lo: float, hi: float) -> Optional[Tuple[int, in
     return int(round(rest + lo * (mx - rest))), int(round(rest + hi * (mx - rest)))
 
 
+def zone(profile: Dict[str, Any], kind: str, down: float = 0.0, cap: float = 0.0) -> Optional[Tuple[int, int]]:
+    """HR range for a kind of running; `down`/`cap` lower its ends when he is tired."""
+    lt = profile.get("threshold")
+    if lt:
+        lo, hi = LTHR[kind]
+        r = int(round((lo - down) * lt)), int(round((hi - cap) * lt))
+    else:
+        lo, hi = HRR[kind]
+        r = _hr(profile, lo - down, hi - cap)
+    floor = profile.get("easy_floor")
+    if r and floor and kind in EASY_TYPES and r[0] < floor:
+        # tired or not, he has to be able to run it: the floor moves up, the ceiling only if there is no room
+        r = floor, max(r[1], floor + MIN_WIDTH)
+    return r
+
+
 def _pace_at(profile: Dict[str, Any], hr: float) -> Optional[float]:
     f = profile["fit"]
     return f["a"] + f["b"] * hr if f else None
 
 
 # ------------------------------------------------------------------ the target for one day
+@memoized
+def _planned_rows(db: Session) -> Dict[date, PlannedRun]:
+    return {p.run_date: p for p in db.query(PlannedRun).filter(PlannedRun.run_date >= date.today() - timedelta(days=60))}
+
+
+def _is_auto(planned: PlannedRun) -> bool:
+    try:
+        return bool(json.loads(planned.workout_json or "{}").get("auto"))
+    except ValueError:
+        return False
+
+
 def _base_type(planned: Optional[PlannedRun], pattern: Dict[int, str], day: date) -> Optional[str]:
     kind = planned.kind if planned else None
     if kind in ("intervals", "tempo", "long", "race"):
         return kind
+    if planned and _is_auto(planned):  # chosen by the automatic plan: easy on purpose, whatever the weekday
+        return kind or "easy"
     if day.weekday() in pattern:
         return pattern[day.weekday()]
     return kind or None
@@ -188,11 +279,12 @@ def _fatigue(db: Session, day: date, profile: Dict[str, Any]) -> Tuple[int, List
 
     pts, notes = _wellness_points(wellness_context(db, day))  # only exists for today / yesterday
     yesterday = day - timedelta(days=1)
-    legs = _gym_groups_by_day(db, yesterday, day).get(yesterday, set())
+    ahead = yesterday > date.today()  # nothing recorded yet for the day before: no queries
+    legs = set() if ahead else _gym_groups_by_day(db, yesterday, day).get(yesterday, set())
     if "Legs" in legs:
         pts += 1
         notes.append("legs trained yesterday")
-    prev = get_runs(db, yesterday, yesterday, day).get(yesterday)
+    prev = None if ahead else get_runs(db, yesterday, yesterday, day).get(yesterday)
     if prev and prev.get("source") == "done" and prev.get("effort") == "hard":
         pts += 1
         notes.append("hard run yesterday")
@@ -204,10 +296,13 @@ def _fatigue(db: Session, day: date, profile: Dict[str, Any]) -> Tuple[int, List
     return max(pts, 0), notes
 
 
+@reads_once
 def run_targets(db: Session, day: date, profile: Optional[Dict[str, Any]] = None,
                 today: Optional[date] = None) -> Optional[Dict[str, Any]]:
     """Targets for the run planned (or usual in his pattern) on `day`; None if there is no run."""
-    planned = db.query(PlannedRun).filter(PlannedRun.run_date == day).first()
+    planned = _planned_rows(db).get(day)
+    if status_on(db, day) == "sick":
+        return None
     base = _base_type(planned, get_pattern(db), day)
     if base is None:
         return None
@@ -240,8 +335,8 @@ def run_targets(db: Session, day: date, profile: Optional[Dict[str, Any]] = None
         cap = 0.03 if fat == 1 else 0.05
 
     # on interval days the "steady" range is for the easy parts; the fast reps get their own (work)
-    lo, hi = HRR["easy"] if run_type == "intervals" else HRR[run_type]
-    hr = _hr(profile, lo - (cap / 2 if run_type in ("easy", "long", "recovery") else 0), hi - cap)
+    hr = zone(profile, "easy" if run_type == "intervals" else run_type,
+              down=cap / 2 if run_type in EASY_TYPES else 0.0, cap=cap)
     out: Dict[str, Any] = {
         "date": day.isoformat(),
         "weekday": day.strftime("%A"),
@@ -273,11 +368,11 @@ def run_targets(db: Session, day: date, profile: Optional[Dict[str, Any]] = None
         u = profile["usual_pace"] + (15 if run_type != "easy" else 0) + (10 if fat else 0)
         out["pace"] = {"fast": round(u - 10), "slow": round(u + 20)}
 
-    eh = _hr(profile, *HRR["easy"])
+    eh = zone(profile, "easy")
     out["easy_hr"] = {"low": eh[0], "high": eh[1]} if eh else None  # warm-up / cool-down
     if run_type == "intervals":
-        whr = _hr(profile, *HRR["intervals"])
-        rhr = _hr(profile, *HRR["recovery"])
+        whr = zone(profile, "intervals")
+        rhr = zone(profile, "recovery")
         wp = None
         if profile["fast_pace"]:
             wp = {"fast": round(profile["fast_pace"] - 10), "slow": round(profile["fast_pace"] + 5)}
@@ -286,7 +381,7 @@ def run_targets(db: Session, day: date, profile: Optional[Dict[str, Any]] = None
         out["work"] = {"pace": wp, "hr": {"low": whr[0], "high": whr[1]} if whr else None}
         out["recovery"] = {"hr": {"low": rhr[0], "high": rhr[1]} if rhr else None}
     if strides:
-        s = _hr(profile, *HRR["strides"])
+        s = zone(profile, "strides")
         out["strides_hr"] = {"low": s[0], "high": s[1]} if s else None
 
     good_fit = bool(profile["fit"] and profile["fit"]["r2"] >= 0.3)
@@ -294,6 +389,7 @@ def run_targets(db: Session, day: date, profile: Optional[Dict[str, Any]] = None
     out["summary"] = summary(out)
     out["data"] = {
         "hr_max": profile["hr_max"], "hr_rest": profile["hr_rest"], "runs_last_28d": profile["runs_last_28d"],
+        "threshold": profile.get("threshold"), "easy_floor": profile.get("easy_floor"),
         "rebuilding": profile["rebuilding"], "pace_hr_fit": profile["fit"]["r2"] if profile["fit"] else None,
     }
     return out
@@ -319,6 +415,7 @@ def summary(t: Dict[str, Any]) -> str:
     return " · ".join(parts)
 
 
+@reads_once
 def targets_between(db: Session, start: date, end: date) -> List[Dict[str, Any]]:
     if not get_enabled(db):
         return []

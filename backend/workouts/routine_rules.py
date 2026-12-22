@@ -14,13 +14,14 @@ from typing import Dict, List
 
 from sqlalchemy.orm import Session
 
+from ..database.memo import setting
 from ..database.models import AppMeta
 
 EXCLUDES_KEY = "routine_excludes"
 
 
 def get_excludes(db: Session) -> Dict[str, List[str]]:
-    row = db.get(AppMeta, EXCLUDES_KEY)
+    row = setting(db, EXCLUDES_KEY)
     try:
         data = json.loads(row.value) if row and row.value else {}
     except ValueError:

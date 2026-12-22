@@ -206,6 +206,7 @@ def parse_strength_workout(
     and attaches rest times directly to active sets instead of polluting the table with REST rows.
     """
     from ..workouts.rules import resolve_exercise_info
+    from ..workouts.units import pounds_not_grams, reps_per_leg, usual_weights
 
     sets_list = raw_exercise_sets.get("exerciseSets", [])
 
@@ -221,6 +222,25 @@ def parse_strength_workout(
     if not sets_list:
         return workout
 
+    # Garmin sometimes sends the pound number x1000 instead of grams (see workouts/units.py)
+    raw_best: Dict[str, float] = {}
+    raw_all: List[float] = []
+    for s_item in sets_list:
+        w = float(s_item.get("weight") or 0.0)
+        if (s_item.get("setType") or "").upper() == "REST" or w <= 0:
+            continue
+        raw_all.append(w)
+        ex_list = s_item.get("exercises") or [{}]
+        key = str((ex_list[0] or {}).get("name") or s_item.get("exerciseName") or "").strip().upper()
+        if key:
+            raw_best[key] = max(raw_best.get(key, 0.0), w)
+    started = activity_db.start_time_local
+    usual = usual_weights(db, list(raw_best), started) if raw_best and started else {}
+    in_pounds = pounds_not_grams(raw_all, [(raw_best[k], v) for k, v in usual.items()], started.date() if started else None)
+
+    def to_lb(raw: float) -> float:
+        return round(raw / 1000.0, 1) if in_pounds else grams_to_lbs(raw)
+
     # First pass: compute maximum weight (in lbs) per raw exercise name in this workout
     max_weights_lb: Dict[str, float] = {}
     for s_item in sets_list:
@@ -228,7 +248,7 @@ def parse_strength_workout(
             continue
         raw_w = s_item.get("weight")
         if raw_w is not None:
-            w_lb = grams_to_lbs(float(raw_w))
+            w_lb = to_lb(float(raw_w))
             ex_list = s_item.get("exercises")
             r_name = ex_list[0].get("name") if ex_list and isinstance(ex_list, list) and isinstance(ex_list[0], dict) else s_item.get("exerciseName")
             if r_name:
@@ -276,7 +296,7 @@ def parse_strength_workout(
 
         # Weight conversion: Convert Garmin raw grams to authentic gym plate pounds (lbs)
         raw_weight = s_item.get("weight")
-        weight_lb = grams_to_lbs(float(raw_weight)) if raw_weight is not None else 0.0
+        weight_lb = to_lb(float(raw_weight)) if raw_weight is not None else 0.0
 
         # Reps: Garmin Connect uses 'repetitionCount' in real API (or fallback 'reps')
         reps = int(s_item.get("repetitionCount") or s_item.get("reps") or 0)
@@ -292,6 +312,7 @@ def parse_strength_workout(
             activity_name=activity_db.original_name or activity_db.activity_name,
             best_weight_lb=best_w_lb
         )
+        reps = reps_per_leg(clean_key, reps)
 
         catalog_ex = get_or_create_exercise(
             db,

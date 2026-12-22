@@ -50,6 +50,7 @@ from ..running.sessions import (
     send_session,
     set_auto_send,
 )
+from ..database.memo import reads_once
 from ..database.models import (
     ExerciseMedia,
     Activity,
@@ -291,9 +292,23 @@ def trigger_sync_get(
             res["workout_push"] = push_session(db, garmin_service._get_client(), local_today())
         except Exception as e:
             res["workout_push"] = {"status": "FAILED", "message": str(e)}
+    res["threshold"] = _sync_threshold_safely(db)
     res["run_auto"] = _auto_run_plan_safely(db)
     res["run_push"] = _push_today_run_safely(db)
     return res
+
+
+def _sync_threshold_safely(db: Session) -> Dict[str, Any]:
+    """The heart-rate zones of the runs come from the threshold the watch measures."""
+    from ..running.targets import sync_threshold
+
+    if garmin_service.mock_mode:
+        return {"status": "SKIPPED"}
+    try:
+        return {"status": "OK", "threshold_hr": sync_threshold(db, garmin_service._get_client())}
+    except Exception as e:
+        db.rollback()
+        return {"status": "FAILED", "message": str(e)}
 
 
 def _auto_run_plan_safely(db: Session) -> Dict[str, Any]:
@@ -315,6 +330,10 @@ def _push_today_run_safely(db: Session) -> Dict[str, Any]:
 
     if garmin_service.mock_mode or not get_enabled(db):
         return {"status": "SKIPPED"}
+    from ..analytics.day_status import status_on
+
+    if status_on(db, local_today()) == "sick":
+        return {"status": "SKIPPED", "message": "Sick today"}
     row = db.query(PlannedRun).filter(PlannedRun.run_date == local_today()).first()
     if row is None or not row.workout_json:
         return {"status": "SKIPPED", "message": "No pasted run today"}
@@ -705,9 +724,13 @@ def get_plan_today(
 @router.get("/running/recent-effort")
 def recent_run_effort(limit: int = 6, db: Session = Depends(get_db)):
     """Last runs, each judged against the runner's own history; the latest one also says what it means for the gym."""
+    return _recent_effort(db, max(1, min(limit, 20)))
+
+
+@reads_once
+def _recent_effort(db: Session, limit: int) -> Dict[str, Any]:
     from ..running.effort import analyze_many
 
-    limit = max(1, min(limit, 20))
     acts = (
         db.query(Activity)
         .filter(Activity.activity_type == "RUNNING")
@@ -1268,6 +1291,55 @@ def put_auto_plan(payload: AutoPlanPayload, db: Session = Depends(get_db)):
     set_auto(db, payload.auto)
     db.commit()
     return {"auto": payload.auto}
+
+
+class DayStatusPayload(BaseModel):
+    date: str = Field(..., description="YYYY-MM-DD")
+    status: Optional[str] = Field(None, description="sick | sore | null")
+
+
+@router.put("/plan/status")
+def put_day_status(payload: DayStatusPayload, db: Session = Depends(get_db)):
+    """Sick or sore today: the gym plan and the automatic runs adapt; a sick day is taken off the watch."""
+    from ..analytics.day_status import set_status, status_on
+    from ..garmin.workout_push import unschedule_day
+    from ..running import auto_plan
+    from ..running.sessions import remove_from_garmin
+
+    try:
+        day = _Date.fromisoformat(payload.date[:10])
+        was_sick = status_on(db, day) == "sick"
+        set_status(db, day, payload.status)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    out: Dict[str, Any] = {"date": day.isoformat(), "status": payload.status, "watch": None}
+    client = None if garmin_service.mock_mode else garmin_service._get_client()
+    try:
+        if payload.status == "sick" and client is not None:
+            out["watch"] = {"gym_removed": unschedule_day(db, client, day), "run_removed": False}
+            row = db.query(PlannedRun).filter(PlannedRun.run_date == day).first()
+            if row is not None and row.garmin_workout_id:
+                remove_from_garmin(client, row.garmin_workout_id, row.garmin_schedule_id)
+                row.garmin_workout_id = row.garmin_schedule_id = row.sent_at = None
+                db.commit()
+                out["watch"]["run_removed"] = True
+        if day == local_today():
+            out["runs"] = auto_plan.refresh(db, client, day)
+            if was_sick and payload.status != "sick" and client is not None:
+                out["watch"] = {"run": _push_today_run_safely(db)}  # back on the watch
+    except Exception as e:  # what he said is saved even if Garmin doesn't answer
+        db.rollback()
+        logger.warning(f"Status saved, plans not refreshed: {e}")
+        out["warning"] = "Saved, but the watch could not be updated."
+    return out
+
+
+@router.get("/summary/week")
+def get_week_report(day: Optional[_Date] = Query(None, alias="date"), db: Session = Depends(get_db)):
+    """What was done against the plan, what went up, recovery, and what changes next."""
+    from ..analytics.week_report import week_report
+
+    return week_report(db, day or local_today(), local_today())
 
 
 @router.put("/plan/day")

@@ -58,8 +58,8 @@ class Activity(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     # Relationships
-    running: Mapped[Optional["RunningActivity"]] = relationship("RunningActivity", back_populates="activity", uselist=False, cascade="all, delete-orphan")
-    strength: Mapped[Optional["StrengthWorkout"]] = relationship("StrengthWorkout", back_populates="activity", uselist=False, cascade="all, delete-orphan")
+    running: Mapped[Optional["RunningActivity"]] = relationship("RunningActivity", back_populates="activity", uselist=False, cascade="all, delete-orphan", lazy="joined")
+    strength: Mapped[Optional["StrengthWorkout"]] = relationship("StrengthWorkout", back_populates="activity", uselist=False, cascade="all, delete-orphan", lazy="joined")
 
 
 class RunningActivity(Base):
@@ -110,7 +110,7 @@ class Exercise(Base):
     default_category: Mapped[str] = mapped_column(String(100), nullable=False, default="OTHER")
     image_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
 
-    metadata_info: Mapped[Optional["ExerciseMetadata"]] = relationship("ExerciseMetadata", back_populates="exercise", uselist=False, cascade="all, delete-orphan")
+    metadata_info: Mapped[Optional["ExerciseMetadata"]] = relationship("ExerciseMetadata", back_populates="exercise", uselist=False, cascade="all, delete-orphan", lazy="joined")
     session_instances: Mapped[List["StrengthExercise"]] = relationship("StrengthExercise", back_populates="exercise")
 
 
@@ -157,8 +157,8 @@ class StrengthExercise(Base):
     total_active_sets: Mapped[int] = mapped_column(Integer, default=0)
 
     workout: Mapped["StrengthWorkout"] = relationship("StrengthWorkout", back_populates="exercises")
-    exercise: Mapped["Exercise"] = relationship("Exercise", back_populates="session_instances")
-    sets: Mapped[List["ExerciseSet"]] = relationship("ExerciseSet", back_populates="strength_exercise", cascade="all, delete-orphan", order_by="ExerciseSet.set_order")
+    exercise: Mapped["Exercise"] = relationship("Exercise", back_populates="session_instances", lazy="joined")
+    sets: Mapped[List["ExerciseSet"]] = relationship("ExerciseSet", back_populates="strength_exercise", cascade="all, delete-orphan", order_by="ExerciseSet.set_order", lazy="selectin")
 
 
 class ExerciseSet(Base):

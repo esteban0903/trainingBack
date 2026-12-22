@@ -21,8 +21,9 @@ from datetime import date, datetime, timedelta  # noqa: F401
 from statistics import median, pstdev
 from typing import Any, Dict, Iterable, List, Optional
 
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, joinedload
 
+from ..database.memo import memoized
 from ..database.models import Activity, PlannedRun, RunningActivity
 
 HISTORY_DAYS = 120
@@ -245,11 +246,14 @@ def weekly_load_from_history(hist: "History", day: date) -> Optional[Dict[str, A
 class History:
     """The runner's recent runs, for personal baselines."""
 
-    def __init__(self, runs: List[Activity]):
+    def __init__(self, runs: List[Activity], threshold: Optional[float] = None):
         self.runs = runs
         maxes = sorted(a.max_hr for a in runs if a.max_hr)
         # robust max HR: the 2nd highest reading (one glitch doesn't move it)
         self.hr_max = float(maxes[-2] if len(maxes) >= 2 else maxes[-1]) if maxes else None
+        # months of easy running never reach the real maximum: the threshold (about 90% of it) says more
+        if self.hr_max and threshold:
+            self.hr_max = max(self.hr_max, round(threshold / 0.90))
         self.avg_hr = median([a.average_hr for a in runs if a.average_hr]) if any(a.average_hr for a in runs) else None
         self.loads = sorted(l for l in (_load(a, self.hr_max) for a in runs) if l is not None)
         self.distances = sorted(a.running.distance_meters for a in runs if a.running and a.running.distance_meters)
@@ -282,15 +286,25 @@ class History:
         return median(similar) if len(similar) >= 3 else None
 
 
-def load_history(db: Session, before: datetime, exclude_id: Optional[int] = None) -> History:
-    q = (
+@memoized
+def _runs_from(db: Session, first: date) -> List[Activity]:
+    """Runs since the 1st of a month: the histories a plan compares share the same query."""
+    return (
         db.query(Activity)
-        .options(selectinload(Activity.running).selectinload(RunningActivity.splits))
+        .options(joinedload(Activity.running).selectinload(RunningActivity.splits))
         .filter(Activity.activity_type == "RUNNING")
-        .filter(Activity.start_time_local < before, Activity.start_time_local >= before - timedelta(days=HISTORY_DAYS))
+        .filter(Activity.start_time_local >= datetime.combine(first, datetime.min.time()))
+        .order_by(Activity.start_time_local).all()
     )
-    runs = [a for a in q.all() if a.id != exclude_id]
-    return History(runs)
+
+
+@memoized
+def load_history(db: Session, before: datetime, exclude_id: Optional[int] = None) -> History:
+    since = before - timedelta(days=HISTORY_DAYS)
+    runs = [a for a in _runs_from(db, since.date().replace(day=1)) if since <= a.start_time_local < before and a.id != exclude_id]
+    from .targets import threshold_hr
+
+    return History(runs, threshold_hr(db))
 
 
 def _planned_for(db: Session, day: date) -> Optional[Dict[str, Any]]:
@@ -502,9 +516,12 @@ def analyze_many(db: Session, acts: Iterable[Activity]) -> Dict[int, Dict[str, A
     hist_all = load_history(db, acts[-1].start_time_local + timedelta(seconds=1))
     days = {a.start_time_local.date() for a in acts}
     planned = {p.run_date: p for p in db.query(PlannedRun).filter(PlannedRun.run_date.in_(days))}
+    from .targets import threshold_hr
+
+    threshold = threshold_hr(db)
     out = {}
     for a in acts:
         before = [h for h in hist_all.runs if h.start_time_local < a.start_time_local
                   and h.start_time_local >= a.start_time_local - timedelta(days=HISTORY_DAYS)]
-        out[a.id] = analyze(a, History(before), _planned_info(planned.get(a.start_time_local.date())))
+        out[a.id] = analyze(a, History(before, threshold), _planned_info(planned.get(a.start_time_local.date())))
     return out

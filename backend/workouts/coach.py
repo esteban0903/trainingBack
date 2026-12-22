@@ -11,9 +11,10 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, Iterable, List
 
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session
 
-from ..database.models import Activity, Exercise, StrengthExercise, StrengthWorkout
+from ..database.memo import memoized
+from ..database.models import Activity, StrengthExercise, StrengthWorkout
 from .routine_rules import get_excludes
 
 TARGET_SETS = {"Back": 10, "Chest": 10, "Shoulders": 9, "Biceps": 6, "Triceps": 6}  # per week
@@ -26,18 +27,21 @@ MAX_DAY = 7
 ROTATE_DAYS = 28
 
 
-def history(db: Session, today: date) -> Dict[str, Dict[str, Any]]:
-    """Every upper-body exercise done before today: group, times, last date, last sets."""
-    rows = (
+@memoized
+def _rows(db: Session, today: date):
+    return (
         db.query(StrengthExercise, Activity.start_time_local)
         .join(StrengthWorkout, StrengthExercise.workout_id == StrengthWorkout.id)
         .join(Activity, StrengthWorkout.activity_id == Activity.id)
-        .options(selectinload(StrengthExercise.exercise).selectinload(Exercise.metadata_info),
-                 selectinload(StrengthExercise.sets))
         .filter(Activity.start_time_local < datetime.combine(today, datetime.min.time()))
         .order_by(Activity.start_time_local.asc())
         .all()
     )
+
+
+def history(db: Session, today: date) -> Dict[str, Dict[str, Any]]:
+    """Every upper-body exercise done before today: group, times, last date, last sets."""
+    rows = _rows(db, today)
     out: Dict[str, Dict[str, Any]] = {}
     monday = today - timedelta(days=today.weekday())
     for se, when in rows:

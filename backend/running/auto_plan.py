@@ -32,10 +32,12 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import Session, selectinload
 
+from ..database.memo import reads_once, setting
 from ..database.models import Activity, AppMeta, PlannedRun, RunningActivity
+from ..analytics.day_status import sick_days, status_on
 from .effort import analyze_many, planned_meters
 from .sessions import get_auto_send, remove_from_garmin, send_session
-from .targets import _fatigue, _hr, get_pattern, runner_profile
+from .targets import _fatigue, get_pattern, runner_profile, zone
 from .workout_text import Repeat, Session as RunSession, Step, Target, infer_kind, session_to_dict
 
 logger = logging.getLogger("running.auto")
@@ -48,13 +50,12 @@ MAX_STEP_UP_KM = 1.5
 MAX_OVER_PEAK = 0.10
 DELOAD = 0.80
 SHARES = {"long": 0.42, "easy": 0.31, "intervals": 0.27, "tempo": 0.27, "recovery": 0.20}
-MEDIUM_HRR = (0.74, 0.82)
 STRAIN = {"hard": 1.0, "moderate": 0.4, "easy": 0.0}
 
 
 # ------------------------------------------------------------------ settings
 def get_enabled(db: Session) -> bool:
-    row = db.get(AppMeta, AUTO_KEY)
+    row = setting(db, AUTO_KEY)
     return bool(row and row.value == "true")
 
 
@@ -67,7 +68,7 @@ def _set_meta(db: Session, key: str, value: str) -> None:
 
 
 def _backup(db: Session) -> Dict[str, Any]:
-    row = db.get(AppMeta, BACKUP_KEY)
+    row = setting(db, BACKUP_KEY)
     try:
         return json.loads(row.value) if row and row.value else {}
     except ValueError:
@@ -100,7 +101,8 @@ def collect(db: Session, d0: date) -> Dict[str, Any]:
             continue
         day = a.start_time_local.date()
         runs.append({"date": day, "km": meters / 1000, "effort": effort[a.id]["effort"], "goal": goal_km(day)})
-    done = {r["date"] for r in runs}
+    sick = set(sick_days(db))
+    done = {r["date"] for r in runs} | sick  # sick is not skipping
     for day in plans:  # planned and not done: he skipped it
         if day not in done and goal_km(day):
             runs.append({"date": day, "km": 0.0, "effort": None, "goal": goal_km(day), "skipped": True})
@@ -112,7 +114,7 @@ def collect(db: Session, d0: date) -> Dict[str, Any]:
         sel = [r for r in runs if start <= r["date"] <= start + timedelta(days=6) and r["km"] > 0]
         weeks.append({"start": start.isoformat(), "km": round(sum(r["km"] for r in sel), 1), "runs": len(sel)})
 
-    with_goal = [r for r in runs if r["goal"]][-6:]
+    with_goal = [r for r in runs if r["goal"] and r["date"] not in sick][-6:]
     adherence = mean(min(r["km"] / r["goal"], 1.0) for r in with_goal) if len(with_goal) >= 2 else None
     finished = [r for r in runs if r["km"] > 0][-6:]
     strain = mean(STRAIN.get(r["effort"], 0.0) for r in finished) if len(finished) >= 3 else None
@@ -217,7 +219,7 @@ def build_medium(meters: float, day: date, profile: Optional[Dict[str, Any]]) ->
     warm, cool = _warm(meters), (500.0 if meters >= 4000 else 0.0)
     steady = min(max(round(meters * 0.3, -2), 1000.0), 2500.0)
     easy = meters - warm - cool - steady
-    hr = _hr(profile, *MEDIUM_HRR) if profile else None
+    hr = zone(profile, "medium") if profile else None
     steady_step = Step("interval", "distance", steady, [Target("hr", low=hr[0], high=hr[1])] if hr else [],
                        note="Steady: a bit faster than easy, still able to talk")
     steps: List[Any] = [Step("warmup", "distance", warm)]
@@ -261,16 +263,21 @@ def _late() -> bool:
         return False
 
 
+@reads_once
 def build_plan(db: Session, today: date, late: Optional[bool] = None) -> Dict[str, Any]:
     """Sessions for the next 7 days from his own data (nothing is saved)."""
     done_today = db.query(Activity.id).filter(
         Activity.activity_type == "RUNNING",
         Activity.start_time_local >= datetime.combine(today, time.min),
         Activity.start_time_local < datetime.combine(today + timedelta(days=1), time.min)).first()
-    d0 = today + timedelta(days=1) if (done_today or (_late() if late is None else late)) else today
+    sick_today = status_on(db, today) == "sick"
+    d0 = today + timedelta(days=1) if (done_today or sick_today or (_late() if late is None else late)) else today
     st = collect(db, d0)
     profile = runner_profile(db, min(d0, today))
     mode, week_km, reasons = decide(st)
+    if any((today - d).days in (0, 1, 2) for d in sick_days(db)) and mode not in ("return", "start"):
+        mode, week_km = "deload", min(week_km, max(st["chronic"] * DELOAD, 2 * MIN_KM))
+        reasons = ["You were sick: an easier week to come back."] + [r for r in reasons if not r.startswith("Lighter week")]
     week_km = round(week_km, 1)
 
     pattern = get_pattern(db)

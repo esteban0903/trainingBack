@@ -185,7 +185,7 @@ def _pct(vals: List[float], q: float) -> float:
 
 def week_text(db: Session, any_day: date) -> Dict[str, Any]:
     from .effort import analyze_many
-    from .targets import HRR, _hr, runner_profile
+    from .targets import runner_profile, zone
 
     start = any_day - timedelta(days=any_day.weekday())
     end = start + timedelta(days=6)
@@ -220,7 +220,7 @@ def week_text(db: Session, any_day: date) -> Dict[str, Any]:
         lines.append(f"• Donde más corre (50% central de los km): {int(_pct(hrs, .25))}–{int(_pct(hrs, .75))} ppm "
                      f"a {_pace(_pct(paces, .25))}–{_pace(_pct(paces, .75))}/km")
     prof = runner_profile(db, end if end <= date.today() else date.today())
-    easy = _hr(prof, *HRR["easy"])
+    easy = zone(prof, "easy")
     if easy:
         txt = f"• Zona fácil estimada (Z2): {easy[0]}–{easy[1]} ppm"
         if prof["fit"]:
@@ -240,9 +240,10 @@ def week_text(db: Session, any_day: date) -> Dict[str, Any]:
         lines.append(f"• VO2máx (Garmin): {int(vo2[-1])}")
     if km_laps and prof["hr_max"]:
         rest, top = prof["hr_rest"], prof["hr_max"]
-        zone = lambda h: (h - rest) / (top - rest)
-        z12 = sum(1 for l in km_laps if zone(l["hr"]) < 0.72)
-        z3 = sum(1 for l in km_laps if 0.72 <= zone(l["hr"]) < 0.82)
+        lt = prof.get("threshold")  # zones from the threshold when the watch has measured it
+        z3_from, z4_from = (0.87 * lt, 0.94 * lt) if lt else (rest + 0.72 * (top - rest), rest + 0.82 * (top - rest))
+        z12 = sum(1 for l in km_laps if l["hr"] < z3_from)
+        z3 = sum(1 for l in km_laps if z3_from <= l["hr"] < z4_from)
         z45 = len(km_laps) - z12 - z3
         n = len(km_laps)
         lines.append(f"• Km por zona de FC: Z1-2 {round(z12 * 100 / n)}% · Z3 {round(z3 * 100 / n)}% · Z4-5 {round(z45 * 100 / n)}%")

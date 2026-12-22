@@ -33,6 +33,7 @@ from ..database.models import GarminWorkoutPush
 from ..database.models import AppMeta
 from ..workouts.naming import DEFAULT_ROTATION, _norm, classify_split_from_name, parts_of
 from ..workouts.rules import resolve_exercise_info
+from ..workouts.units import relabel_pounds, reps_per_leg
 
 logger = logging.getLogger("garmin_workout_push")
 
@@ -97,7 +98,7 @@ def _weight_lb(step: Dict[str, Any]) -> Optional[float]:
 
 def to_pounds(workout: Dict[str, Any]) -> int:
     """Converts every weight of the workout to lb (rounded to 0.5). Returns how many steps changed."""
-    n = 0
+    n = relabel_pounds([s for s, _ in _all_steps(workout)], POUND_UNIT)
     for step, _ in _all_steps(workout):
         unit = (step.get("weightUnit") or {}).get("unitKey")
         if unit == "pound" or not step.get("weightUnit"):
@@ -108,6 +109,14 @@ def to_pounds(workout: Dict[str, Any]) -> int:
         step["weightUnit"] = dict(POUND_UNIT)
         n += 1
     return n
+
+
+def count_one_leg(workout: Dict[str, Any]) -> None:
+    """Lunges and step-ups: the target is the reps of each leg, never both added up."""
+    for step, _ in _all_steps(workout):
+        if (step.get("endCondition") or {}).get("conditionTypeKey") == "reps" and step.get("endConditionValue"):
+            step["endConditionValue"] = float(reps_per_leg(step.get("exerciseName") or step.get("category"),
+                                                           int(step["endConditionValue"])))
 
 
 def _is_exercise(step: Dict[str, Any]) -> bool:
@@ -737,6 +746,7 @@ def _combo_routine(db: Session, client, templates: Dict[str, Dict[str, Any]], sp
             return {"error": f"No Garmin workout found for '{p}'."}
         wid = int(tpl["workoutId"])
         loaded.append(_routine_before_removals(db, wid) or client.get_workout_by_id(wid))
+        to_pounds(loaded[-1])  # each routine on its own: one may be labelled wrong and the other not
         names.append(tpl.get("workoutName") or p)
     base = copy.deepcopy(loaded[0])
     base["workoutName"] = "Refuerzo" if empty else " + ".join(names)[:80]
@@ -822,6 +832,7 @@ def push_session(
             workout = original
         backup = copy.deepcopy(workout)
     converted = to_pounds(workout)
+    count_one_leg(workout)
     load = session_plan.get("load_context") or {}
     desc = f"Auto plan for {target_date.isoformat()}"
     if load.get("notes"):
@@ -943,6 +954,20 @@ def push_session(
     for part in parts or [split]:  # warm-ups the user chose are remembered under the split each exercise belongs to
         save_rules(db, part, {k: v for k, v in chosen.items() if owner.get(k, parts[0] if parts else split) == part}, final_working)
     return {"status": "SUCCESS", "message": log.message, "push_id": log.id, **result}
+
+
+def unschedule_day(db: Session, client, day: date) -> int:
+    """Takes the gym workouts this app scheduled on `day` off the Garmin calendar (the workouts stay)."""
+    from ..running.sessions import _ignore_missing
+
+    n = 0
+    for p in (db.query(GarminWorkoutPush)
+              .filter(GarminWorkoutPush.target_date == day, GarminWorkoutPush.scheduled_workout_id.isnot(None)).all()):
+        _ignore_missing(client.unschedule_workout, p.scheduled_workout_id)  # he may have removed it himself
+        p.scheduled_workout_id = None
+        n += 1
+    db.commit()
+    return n
 
 
 def restore_push(db: Session, client, push_id: int) -> Dict[str, Any]:

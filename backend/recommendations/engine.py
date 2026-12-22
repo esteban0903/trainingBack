@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session, selectinload
 from ..database.models import Activity, Exercise, StrengthExercise, StrengthWorkout
 from ..workouts.increments import DEFAULT_INCREMENT_LB, min_weight, step_drop, weight_increment
 from ..workouts.sets import set_signature
+from ..workouts.units import weight_slips
 
 LOOKBACK_DAYS = 60
 STALL_SESSIONS = 3
@@ -70,7 +71,33 @@ def recent_sessions(db: Session, exercise_id: int, limit: int = 4, before=None) 
     )
     if before is not None:
         q = q.filter(Activity.start_time_local < before)
-    return q.order_by(Activity.start_time_local.desc()).limit(limit).all()
+    return without_slips(q.order_by(Activity.start_time_local.desc()).limit(limit).all())
+
+
+def without_slips(rows: List[Tuple[StrengthExercise, Any]]) -> List[Tuple[StrengthExercise, Any]]:
+    """An impossible jump in weight (unit or typing error) never becomes the next target."""
+    n = weight_slips([se.best_weight_kg or 0.0 for se, _ in rows])
+    if n:  # kept on the first good session, so the app can say what it left out
+        rows[n][0].ignored_slips = [{"date": when.date().isoformat(), "weight": se.best_weight_kg} for se, when in rows[:n]]
+    return rows[n:]
+
+
+def recent_sessions_many(db: Session, exercise_ids: List[int], before=None, limit: int = 300) -> Dict[int, List[Tuple[StrengthExercise, Any]]]:
+    """recent_sessions for several exercises with one query (plus one for the sets)."""
+    q = (
+        db.query(StrengthExercise, Activity.start_time_local)
+        .options(selectinload(StrengthExercise.sets))
+        .join(StrengthWorkout, StrengthExercise.workout_id == StrengthWorkout.id)
+        .join(Activity, StrengthWorkout.activity_id == Activity.id)
+        .filter(StrengthExercise.exercise_id.in_(exercise_ids))
+    )
+    if before is not None:
+        q = q.filter(Activity.start_time_local < before)
+    out: Dict[int, List[Tuple[StrengthExercise, Any]]] = {i: [] for i in exercise_ids}
+    for se, when in q.order_by(Activity.start_time_local.desc()).all():
+        if len(out[se.exercise_id]) < limit:
+            out[se.exercise_id].append((se, when))
+    return {k: without_slips(v) for k, v in out.items()}
 
 
 def history_sessions(db: Session, exercise_id: int, before=None) -> List[Tuple[StrengthExercise, Any]]:
@@ -350,9 +377,32 @@ def build_suggestion(
         _break_adjustment(result, latest, gap, increment)
     else:
         _ramp_back(result, kept, long_history, increment, lo_guess)
+    _limit_jump(result, latest, usable, ref_day, increment)
     result["min_weight"] = min_w
     apply_min_weight(result, min_w)
     return result
+
+
+MAX_JUMP = 0.20
+RECENT_DAYS = 28
+
+
+def _limit_jump(result: Dict[str, Any], latest: Dict[str, Any], sessions: List[Dict[str, Any]], ref_day: date, inc: float) -> None:
+    """
+    However strong he was months ago, the next weight is at most ~20% (or one step) over the last
+    session, unless he already lifted it in the last 4 weeks.
+    """
+    now, target = latest["weight"], result.get("suggested_weight") or 0
+    if now <= 0 or target <= now:
+        return
+    recent = max((s["weight"] for s in sessions if _d(s["date"]) and (ref_day - _d(s["date"])).days <= RECENT_DAYS), default=now)
+    top = max(now + max(inc, int(now * MAX_JUMP / inc) * inc), recent)
+    if target <= top:
+        return
+    result["suggested_weight"] = round(top, 1)
+    result["headline"] = f"⬆ {_fmt_w(top)} lb"
+    result["reasons"] = [f"One step at a time: {_fmt_w(top)} lb is the most to add over the {_fmt_w(now)} lb of your last session."
+                         ] + result["reasons"]
 
 
 def apply_min_weight(result: Dict[str, Any], min_w: float) -> Dict[str, Any]:

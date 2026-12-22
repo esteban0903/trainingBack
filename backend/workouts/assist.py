@@ -11,6 +11,7 @@ from typing import Any, Dict
 
 from sqlalchemy.orm import Session
 
+from ..database.memo import setting
 from ..database.models import AppMeta
 
 ASSIST_KEY = "assisted_exercises"
@@ -27,7 +28,7 @@ def as_bodyweight(summary: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def get_assist(db: Session) -> Dict[str, float]:
-    row = db.get(AppMeta, ASSIST_KEY)
+    row = setting(db, ASSIST_KEY)
     try:
         data = json.loads(row.value) if row and row.value else {}
     except ValueError:
