@@ -559,6 +559,8 @@ def _coach(db: Session, plan: Dict[str, Any], split: str, today: date, monday: d
     """On top of the routine: the 4-week accessory change, and arms/shoulders left out this week."""
     if not plan["exercises"]:
         return
+    if not any(p not in LOWER_BODY_SPLITS for p in parts_of(split)):
+        return  # legs and glutes stay legs and glutes: arms wait for the next upper-body day
     swaps = coach.rotation(db, today, [e["exercise_key"] for e in plan["exercises"]])
     if swaps:
         new = _build_single_plan(db, split if split in SPLIT_BY_KEY else parts_of(split)[0], today, monday, runs,

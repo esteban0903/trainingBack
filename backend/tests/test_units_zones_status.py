@@ -252,3 +252,46 @@ def test_the_week_says_why_each_session_goes_there(db):
     assert wed["gym"]["split"] == "legs" and "Friday would be more tiring" in wed["why"][0]
     assert wed["why"][1] == "last done 5 days before"
     assert week["days"][0]["why"] == []
+
+
+def test_arms_left_out_never_go_on_a_leg_day(db, monkeypatch):
+    from backend.analytics import plan as plan_mod
+
+    called = []
+    monkeypatch.setattr(plan_mod.coach, "rotation", lambda *a: called.append("rotation") or {})
+    monkeypatch.setattr(plan_mod.coach, "missed", lambda *a: called.append("missed") or [])
+    day = date(2026, 12, 23)
+    for split in ("legs", "glutes"):
+        plan_mod._coach(db, {"exercises": [{"exercise_key": "LEG_PRESS"}]}, split, day, day, {})
+    assert called == []
+    plan_mod._coach(db, {"exercises": [{"exercise_key": "BARBELL_BENCH_PRESS"}]}, "chest+back", day, day, {})
+    assert called == ["rotation", "missed"]
+
+
+def test_changing_today_puts_the_new_session_on_the_watch(db, monkeypatch):
+    from backend.api import router
+    from backend.garmin import workout_push
+
+    today = date(2026, 12, 23)
+    sent, removed = [], []
+    result = {"status": "SUCCESS", "workout_name": "Pecho + Espalda"}
+    monkeypatch.setattr(router, "local_today", lambda: today)
+    monkeypatch.setattr(router, "garmin_service", type("G", (), {"mock_mode": False, "_get_client": lambda self: object()})())
+    monkeypatch.setattr(router, "get_today_plan", lambda *a: {"trained_today": []})
+    monkeypatch.setattr(workout_push, "unschedule_day", lambda *a: removed.append(1))
+    monkeypatch.setattr(router, "push_session", lambda d, c, day: sent.append(day) or dict(result))
+
+    def put(day, splits):
+        return router.put_day_plan(router.DayPlanPayload(date=day, splits=splits, sync_watch=True), db)
+
+    out = put("2026-12-23", ["chest", "back"])
+    assert out["overrides"]["2026-12-23"] == ["chest", "back"] and out["watch"]["status"] == "SUCCESS" and sent == [today]
+    assert put("2026-12-25", ["legs"])["watch"] is None and len(sent) == 1  # another day waits for its morning
+    result["status"] = "SKIPPED"
+    assert put("2026-12-23", [])["watch"]["status"] == "REMOVED" and removed == [1]
+
+    def broken(*a):
+        raise RuntimeError("no Garmin")
+    monkeypatch.setattr(router, "push_session", broken)
+    out = put("2026-12-23", ["chest"])  # the plan is saved anyway
+    assert out["watch"]["status"] == "FAILED" and out["overrides"]["2026-12-23"] == ["chest"]

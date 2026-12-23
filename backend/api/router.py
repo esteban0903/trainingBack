@@ -1261,6 +1261,7 @@ class SchedulePayload(BaseModel):
 class DayPlanPayload(BaseModel):
     date: str = Field(..., description="YYYY-MM-DD")
     splits: Optional[List[str]] = Field(None, description="1-2 gym splits; [] = rest; null = back to the usual week")
+    sync_watch: bool = Field(False, description="today only: put the new session on the watch in place of the old one")
 
 
 class AssistPayload(BaseModel):
@@ -1326,7 +1327,8 @@ def put_day_status(payload: DayStatusPayload, db: Session = Depends(get_db)):
         if day == local_today():
             out["runs"] = auto_plan.refresh(db, client, day)
             if was_sick and payload.status != "sick" and client is not None:
-                out["watch"] = {"run": _push_today_run_safely(db)}  # back on the watch
+                # both back on the watch
+                out["watch"] = {"run": _push_today_run_safely(db), "gym": _put_gym_on_watch_safely(db, day)}
     except Exception as e:  # what he said is saved even if Garmin doesn't answer
         db.rollback()
         logger.warning(f"Status saved, plans not refreshed: {e}")
@@ -1351,7 +1353,29 @@ def put_day_plan(payload: DayPlanPayload, db: Session = Depends(get_db)):
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     db.commit()
-    return {"overrides": saved}
+    out: Dict[str, Any] = {"overrides": saved, "watch": None}
+    if payload.sync_watch and day == local_today() and not garmin_service.mock_mode:
+        out["watch"] = _put_gym_on_watch_safely(db, day)
+    return out
+
+
+def _put_gym_on_watch_safely(db: Session, day: _Date) -> Dict[str, Any]:
+    """The watch gets today's session as the plan has it now (nothing if today is rest). Never raises."""
+    from ..garmin.workout_push import unschedule_day
+
+    try:
+        if get_today_plan(db, day)["trained_today"]:
+            return {"status": "SKIPPED", "message": "Already trained today"}
+        client = garmin_service._get_client()
+        sent = push_session(db, client, day)
+        if sent["status"] == "SKIPPED":  # rest: the session sent this morning goes
+            unschedule_day(db, client, day)
+            return {"status": "REMOVED"}
+        return {"status": sent["status"], "message": sent.get("message"), "workout_name": sent.get("workout_name")}
+    except Exception as e:  # the plan is saved even if Garmin doesn't answer
+        db.rollback()
+        logger.warning(f"Day saved, watch not updated: {e}")
+        return {"status": "FAILED", "message": "The watch could not be updated."}
 
 
 @router.get("/settings/schedule")
