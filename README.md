@@ -1,93 +1,79 @@
-# Garmin Training Analytics - Backend API
+![Mi reloj guarda los datos. Esto decide qué hacer con ellos.](docs/portada.png)
 
-High-performance FastAPI backend for synchronizing, analyzing, and serving Garmin Connect training data (running activities and gym/strength workouts) with PostgreSQL (Neon DB).
+# El cerebro de mi app de entrenamiento
 
-## 🚀 Features
+Entreno gym y corro. Antes se me olvidaban los pesos, cargaba lo mismo estando agotado y no sabía cuándo subir. Este backend lee mi reloj Garmin cada mañana, arma el entreno del día y lo manda de vuelta al reloj.
 
-- **Automated Daily Sync**: Built-in background scheduler that synchronizes new Garmin activities automatically every day at 7:00 PM.
-- **Garmin Connect Integration**: Connects via `garminconnect` with session token persistence.
-- **Dual Calendar Analytics**:
-  - Weekly Monday-to-Sunday aggregation with workouts, runs, volume (lbs), and gym days.
-  - Monthly Monday-to-Sunday calendar grid with daily activity chips and running distance summaries.
-- **Strength Training Engine**:
-  - Advanced parser for Garmin strength workouts (weights converted to lbs, rests in minutes, unilateral leg press detection, superset linking).
-  - Rule-based exercise normalization (e.g., Pec Deck, Reverse Pec Deck, Seated Calf Extension, Face Pull).
-  - 1RM estimations (Epley formula), PR detection, and comparison against last valid sessions.
-- **Running Analytics**: Distance (km), split pace, elevation gain, heart rate curves, and cadence.
-- **Database**: PostgreSQL support via Neon DB with SQLAlchemy ORM.
-- **Static Asset Serving**: Serves 33+ illustrated exercise pictures via `/pictures`.
+**[Ver la app con mis datos reales](https://training-front-drab.vercel.app)** (solo lectura) · [La parte visual: frontend](https://github.com/esteban0903/trainingFront)
 
-## 🆕 Latest additions
+## Qué mira antes de decidir
 
-- **Warm-up detection**: Garmin only reports sets as ACTIVE/REST (warm-ups arrive as normal sets), so ramp-up sets
-  (e.g. 40 → 60 → 90 → 130 lb) are flagged as warm-ups and excluded from volume, top weight, reps, progression and
-  suggestions. Any set can be toggled manually (`PATCH /api/sets/{id}`); manual choices are never overwritten.
-- **Clean workout names**: raw Garmin names ("Pecho + triceps", "Bogotá, D.C. - 6x400") become "Chest & Triceps",
-  "Intervals 6×400"... The raw name is kept in `activities.original_name`; the split (chest, legs, back, glutes,
-  shoulders) is stored in `activities.workout_split`.
-- **Today's plan** (`GET /api/plan/today?date=YYYY-MM-DD&split=chest`): next split in the rotation
-  (chest -> legs -> back -> glutes -> shoulders). It advances one step per weekday from the last split you trained:
-  skip Monday's chest and Tuesday suggests legs; train any split and the rotation continues from it.
-  It also returns the last session's sets per exercise and a double-progression target for this week.
-- **Manual sessions** (`/api/manual-sessions`): therapy / strengthening / mobility with notes and an optional photo,
-  shown in the calendar.
-- **Automatic migrations**: new columns/tables are created on startup (`backend/database/migrations.py`), no manual SQL.
-  `POST /api/maintenance/rebuild-history` re-applies naming + warm-up detection to all history.
+![Sueño, energía, corazón, estrés, trotes, gym y dolores](docs/senales.png)
 
-- **Exercise animations (automatic)**: two free catalogs, no API keys: ExerciseDB V1 (~1500 exercises with GIFs)
-  and free-exercise-db (~870 with start/end photos, used when ExerciseDB has nothing close).
-  - The catalogs are copied once into `media_catalog` (resumable, a few requests per call; ExerciseDB rate-limits hard).
-  - Each exercise is matched locally (hand-checked pins in `backend/media/matching.py`, then a scorer that checks
-    movement words, equipment and variants), and its demo is downloaded **once** into `exercise_media`
-    (photo pairs become a small animated SVG). Served by `GET /api/exercises/{id}/media`, cached forever.
-  - New exercises are filled after every sync; `POST /api/media/fill` does the rest (call while `more` is true);
-    `GET /api/media/status` shows what matched. A wrong match can be replaced from the exercise page (locked).
+## Cómo decide
 
-## ⚙️ Environment Variables
+| Si pasa esto | Hace esto |
+|---|---|
+| Completé las repeticiones con el peso actual | Sube el peso o las repeticiones |
+| Llego con varias señales de cansancio | Baja la exigencia del día |
+| Un trote me salió muy duro o lo corté antes | Lo cuenta como cansancio para los días siguientes |
+| Me duele algo | Quita o cambia los ejercicios que lo cargan |
+| Estoy enfermo | Ese día es descanso y el resto de la semana se reacomoda |
+| Me salté una sesión | La pasa a otro día que sirva |
 
-Configure the following variables in your hosting provider (Render, Railway, Fly.io, etc.):
+Y hay reglas que no se rompen: los días de trote no hay gym, y los días de pierna no hay brazo.
 
-| Variable | Description | Example |
-| :--- | :--- | :--- |
-| `DATABASE_URL` | PostgreSQL connection string (Neon DB) | `postgresql://user:pass@ep-...neon.tech/neondb?sslmode=require` |
-| `GARMIN_EMAIL` | Garmin Connect account email | `youremail@example.com` |
-| `GARMIN_PASSWORD` | Garmin Connect account password | `your_secret_password` |
-| `DEFAULT_START_DATE` | Date from which activities are fetched | `2025-07-07` |
-| `BACKEND_PORT` | Port the backend binds to (or `$PORT` in cloud) | `8000` |
-| `BACKEND_HOST` | Host binding interface | `0.0.0.0` |
-| `CRON_SECRET` | (Optional, recommended) Protects `GET /api/sync/cron` and maintenance endpoints. Vercel Cron sends it automatically | `long-random-string` |
-| `MOCK_GARMIN` | Only for local testing: use fake data. Without credentials the sync now fails instead of writing mock data | `false` |
+## Un día normal
 
-## 🛠️ Local Development & Deployment
+```mermaid
+flowchart LR
+    A[Reloj Garmin] -->|cada mañana| B[Lee sueño, energía<br/>y entrenos]
+    B --> C[Compara con<br/>lo que es normal en mí]
+    C --> D[Decide sesión,<br/>pesos y km]
+    D --> E[App: me explica<br/>el porqué]
+    D -->|entreno listo| A
+```
 
-### Local Setup
+## Por dentro
+
+Python, FastAPI y SQLAlchemy, con PostgreSQL en Neon, desplegado en Vercel. Cada caso real que rompió el plan terminó convertido en una prueba automática: ya son más de 260.
+
+**Seguridad:** cualquiera puede mirar, pero toda acción que cambia datos o habla con Garmin exige la clave del dueño (`ADMIN_TOKEN`). Las claves viven en variables de entorno, nunca en el código.
+
+<details>
+<summary><b>Correrlo en tu computador</b></summary>
+
 ```bash
-# Create virtual environment
 python -m venv .venv
-source .venv/bin/activate # On Windows: .venv\Scripts\activate
-
-# Install dependencies
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-
-# Run server
-python main.py
-# Or with uvicorn:
-uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+cp .env.example .env             # y pon tus datos
+python -m uvicorn backend.main:app --port 8000
 ```
 
-### Production Deployment (Render / Railway / Docker)
+| Variable | Para qué sirve |
+|---|---|
+| `DATABASE_URL` | Base de datos PostgreSQL. Si la quitas, usa un archivo SQLite local |
+| `GARMIN_EMAIL`, `GARMIN_PASSWORD` | Tu cuenta de Garmin Connect |
+| `MOCK_GARMIN` | `true` para probar con datos inventados, sin cuenta de Garmin |
+| `DEFAULT_START_DATE` | Desde qué fecha traer entrenos |
+| `ADMIN_TOKEN` | Clave del dueño. **Sin ella, cualquiera puede modificar los datos** |
+| `CRON_SECRET` | Protege la sincronización automática de la mañana |
+| `APP_TZ` | Tu zona horaria, por ejemplo `America/Bogota` |
 
-- **Build Command**: `pip install -r requirements.txt`
-- **Start Command**: `uvicorn main:app --host 0.0.0.0 --port $PORT`
-- **Procfile** and **Dockerfile** are included out-of-the-box.
+La lista de rutas de la API queda en http://localhost:8000/docs.
 
-## Android app (APK)
+</details>
 
-The app is a thin Android shell (Capacitor) around the deployed front, so every Vercel deploy updates it without rebuilding the APK.
+<details>
+<summary><b>Correr las pruebas</b></summary>
 
+```bash
+python -m pytest backend/tests
 ```
-cd frontend
-build-apk.bat        # needs Node 20+, JDK 21 (Android Studio's) and the Android SDK
-```
 
-Output: `frontend/dist/training.apk` (debug build: copy it to the phone and install). On the phone, link it as owner in Settings > Owner access (paste the key). It can also be installed straight from Chrome with "Add to Home screen" (PWA manifest included).
+</details>
+
+---
+
+Proyecto personal e independiente, sin relación con Garmin. No reemplaza a un entrenador ni a un médico.

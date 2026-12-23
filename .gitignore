@@ -54,3 +54,12 @@ Thumbs.db
 
 # local smoke test DB (python -m backend.media.smoke)
 media_smoke.db
+
+# Real Garmin exports (GPS points, account ids): never publish
+backend/samples/real_*.json
+backend/samples/first_month_report.json
+
+# Local only
+garmin_data.db
+linkedin/
+.claude/
